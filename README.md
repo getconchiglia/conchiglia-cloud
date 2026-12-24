@@ -95,6 +95,7 @@ The variables go in `.env`, or in the environment of the container manager in us
 | `CONCHIGLIA_CLOUD_REVISIONS` | `3` | Saves kept for each game, including the current one |
 | `CONCHIGLIA_CLOUD_URL` | address of the page | Address given to computers |
 | `CONCHIGLIA_CLOUD_CONSOLE_URL` | address of the page | Address given to consoles. It has to begin with `http://` |
+| `CONCHIGLIA_CLOUD_NETWORK` | none | Docker network of a reverse proxy. Only used [with `compose.proxy.yaml`](docs/ADMINISTRATION.md#access-from-outside) |
 
 ## Security
 

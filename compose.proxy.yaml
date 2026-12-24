@@ -1,0 +1,14 @@
+# Used together with compose.yaml, to join the network of a reverse proxy that runs in a
+# container: see docs/ADMINISTRATION.md.
+services:
+  conchiglia-cloud:
+    networks:
+      # Keeps the port on the machine, which consoles need.
+      - default
+      - proxy
+
+networks:
+  proxy:
+    name: ${CONCHIGLIA_CLOUD_NETWORK:?set it to the network of the proxy}
+    # It has to exist already.
+    external: true

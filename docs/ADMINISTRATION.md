@@ -76,11 +76,27 @@ A 3DS cannot use HTTPS. Set `CONCHIGLIA_CLOUD_CONSOLE_URL` to an address that co
 reach without the proxy, such as `http://SERVER-ADDRESS:8766`. The QR codes then contain
 that one.
 
+If the proxy runs in a container with a Docker network of its own, the server can join that
+network, which has to exist already. Add its name to `.env`, along with the file that uses
+it:
+
+```sh
+CONCHIGLIA_CLOUD_NETWORK=proxy
+COMPOSE_FILE=compose.yaml:compose.proxy.yaml
+```
+
+Then run `docker compose up --detach`. The proxy reaches the server at
+`http://conchiglia-cloud:8766`, and the port on the machine stays open for consoles.
+
 ## Container managers
 
 Tools that deploy from a Git repository only need its address, `compose.yaml` as the file
 to use, and `CONCHIGLIA_CLOUD_INVITE` in the environment. The image is built from the
 repository, so turn on the option that builds images when deploying.
+
+To join the network of a proxy, list both `compose.yaml` and `compose.proxy.yaml` as the
+files to use, in this order, and set `CONCHIGLIA_CLOUD_NETWORK`: see
+[Access from outside](#access-from-outside).
 
 ## Removing the server
 
