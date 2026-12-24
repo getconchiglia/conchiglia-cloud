@@ -1,0 +1,22 @@
+services:
+  conchiglia-cloud:
+    build: .
+    image: conchiglia-cloud
+    # So that it stops at once instead of after ten seconds.
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${CONCHIGLIA_CLOUD_PORT:-8766}:8766"
+    volumes:
+      - data:/data
+    environment:
+      # Those who know it can sign up. Empty: nobody can.
+      CONCHIGLIA_CLOUD_INVITE: ${CONCHIGLIA_CLOUD_INVITE:-}
+      # Only needed behind a proxy: see docs/ADMINISTRATION.md.
+      CONCHIGLIA_CLOUD_URL: ${CONCHIGLIA_CLOUD_URL:-}
+      CONCHIGLIA_CLOUD_CONSOLE_URL: ${CONCHIGLIA_CLOUD_CONSOLE_URL:-}
+      CONCHIGLIA_CLOUD_GAMES: ${CONCHIGLIA_CLOUD_GAMES:-200}
+      CONCHIGLIA_CLOUD_REVISIONS: ${CONCHIGLIA_CLOUD_REVISIONS:-3}
+
+volumes:
+  data:

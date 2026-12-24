@@ -1,0 +1,340 @@
+//! The page and the devices, as seen from outside.
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request};
+use conchiglia_cloud::protocol::{hash, to_hex};
+use conchiglia_cloud::store::Limits;
+use conchiglia_cloud::web::{Config, router};
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+struct Site {
+    router: Router,
+    _data: TempDir,
+}
+
+struct Answer {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn error(&self) -> (u16, String) {
+        (self.status, self.json()["error"].as_str().unwrap().into())
+    }
+
+    /// What the browser sends back.
+    fn cookie(&self) -> String {
+        let cookie = self.headers["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly; SameSite=Strict"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+}
+
+impl Site {
+    fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    fn with(edit: impl FnOnce(&mut Config)) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            data: data.path().to_owned(),
+            limits: Limits {
+                games: 2,
+                revisions: 3,
+            },
+            invite: Some("friends".into()),
+            url: None,
+            console_url: None,
+        };
+        edit(&mut config);
+        Self {
+            router: router(config),
+            _data: data,
+        }
+    }
+
+    async fn send(&self, request: Request<Body>) -> Answer {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        Answer {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            body: to_bytes(response.into_body(), 1 << 25)
+                .await
+                .unwrap()
+                .into(),
+        }
+    }
+
+    async fn ask(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/{path}"))
+            .header("host", "192.168.1.5:8766")
+            .header("x-conchiglia-page", "1")
+            .header("cookie", format!("other=1; {cookie}"))
+            .header("content-type", "application/json");
+        self.send(request.body(body.to_string().into()).unwrap())
+            .await
+    }
+
+    /// Returns the cookie.
+    async fn sign_up(&self, user: &str) -> String {
+        let form = json!({ "user": user, "password": "password", "invite": "friends" });
+        let answer = self.ask("POST", "signup", "", form).await;
+        assert_eq!(answer.status, 200);
+        answer.cookie()
+    }
+
+    /// Returns the token.
+    async fn add_device(&self, cookie: &str) -> String {
+        let form = json!({ "name": "3DS", "console": true });
+        let answer = self.ask("POST", "devices", cookie, form).await;
+        assert_eq!(answer.status, 200);
+        answer.json()["token"].as_str().unwrap().to_owned()
+    }
+
+    /// A signed request, as Conchiglia makes them.
+    async fn device(&self, token: &str, method: &str, path: &str, body: &[u8]) -> Answer {
+        let sign = |head: String, body: &[u8]| {
+            let token = token.replace('-', "");
+            let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).unwrap();
+            mac.update(head.as_bytes());
+            mac.update(&Sha256::digest(body));
+            to_hex(&mac.finalize().into_bytes())
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-conchiglia-user", "ada")
+            .header("x-conchiglia-nonce", "n1")
+            .header(
+                "x-conchiglia-signature",
+                sign(format!("request\n{method}\n{path}\nn1\n"), body),
+            );
+        let answer = self.send(request.body(body.to_vec().into()).unwrap()).await;
+        if let Some(signature) = answer.headers.get("x-conchiglia-signature") {
+            let head = format!("response\nn1\n{}\n", answer.status);
+            assert_eq!(signature.to_str().unwrap(), sign(head, &answer.body));
+        } else {
+            assert!(answer.status >= 400);
+        }
+        answer
+    }
+}
+
+fn upload(save: &[u8]) -> Vec<u8> {
+    let about = json!({ "modified": 5, "hash": hash(save), "title": "Mario" });
+    let mut body = format!("{about}\n").into_bytes();
+    body.extend(miniz_oxide::deflate::compress_to_vec_zlib(save, 6));
+    body
+}
+
+#[tokio::test]
+async fn signs_up_and_in() {
+    let site = Site::new();
+    let nobody = site.ask("GET", "profile", "", json!({})).await.json();
+    assert_eq!(nobody, json!({ "user": null, "signup": true }));
+    for (user, password, invite, error) in [
+        ("ada", "password", "guess", (403, "invite")),
+        ("a b", "password", "friends", (400, "name")),
+        ("ada", "short", "friends", (400, "password")),
+    ] {
+        let form = json!({ "user": user, "password": password, "invite": invite });
+        let answer = site.ask("POST", "signup", "", form).await;
+        assert_eq!(answer.error(), (error.0, error.1.to_owned()));
+    }
+    let first = site.sign_up(" Ada ").await;
+    let form = json!({ "user": "ada", "password": "password", "invite": "friends" });
+    let taken = site.ask("POST", "signup", "", form).await;
+    assert_eq!(taken.error().1, "taken");
+
+    let log_in = |password| json!({ "user": "ada", "password": password });
+    let answer = site.ask("POST", "login", "", log_in("password")).await;
+    let second = answer.cookie();
+    let user = async |cookie: &str| {
+        let answer = site.ask("GET", "profile", cookie, json!({})).await;
+        answer.json()["user"].clone()
+    };
+    assert_eq!(
+        (user(&first).await, user(&second).await),
+        ("ada".into(), "ada".into())
+    );
+
+    let form = json!({ "current": "password", "new": "password 2" });
+    let third = site.ask("POST", "password", &first, form).await.cookie();
+    assert!(user(&first).await.is_null() && user(&second).await.is_null());
+    assert_eq!(user(&third).await, "ada");
+    site.ask("POST", "logout", &third, json!({})).await;
+    assert!(user(&third).await.is_null());
+
+    // Guessing stops working soon, even with the right one in the end.
+    for _ in 0..10 {
+        let answer = site.ask("POST", "login", "", log_in("wrong")).await;
+        assert_eq!(answer.error().1, "credentials");
+    }
+    let answer = site.ask("POST", "login", "", log_in("password 2")).await;
+    assert_eq!(answer.error(), (429, "slow".into()));
+}
+
+#[tokio::test]
+async fn nobody_signs_up_without_an_invitation() {
+    let site = Site::with(|c| c.invite = None);
+    let form = json!({ "user": "ada", "password": "password", "invite": "" });
+    let answer = site.ask("POST", "signup", "", form).await;
+    assert_eq!(answer.error(), (403, "closed".into()));
+}
+
+#[tokio::test]
+async fn other_sites_can_do_nothing() {
+    let site = Site::new();
+    let cookie = site.sign_up("ada").await;
+    let request = Request::post("/api/logout").header("cookie", &cookie);
+    let answer = site.send(request.body(Body::empty()).unwrap()).await;
+    assert_eq!(answer.status, 403);
+    for (method, path) in [
+        ("POST", "devices"),
+        ("DELETE", "devices/x"),
+        ("DELETE", "saves/nds:A"),
+        ("POST", "saves/nds:A/1"),
+        ("GET", "saves/nds:A/1"),
+        ("POST", "logout"),
+        ("POST", "password"),
+        ("POST", "delete"),
+    ] {
+        let form =
+            json!({ "name": "x", "console": false, "current": "", "new": "", "password": "" });
+        let answer = site.ask(method, path, "conchiglia_cloud=ada.x", form).await;
+        assert_eq!(answer.status, 401, "{method} {path}");
+    }
+    let page = Request::get("/").body(Body::empty()).unwrap();
+    let page = site.send(page).await;
+    assert_eq!(page.status, 200);
+    let policy = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'"));
+}
+
+#[tokio::test]
+async fn devices_share_saves_until_they_are_removed() {
+    let site = Site::new();
+    let cookie = site.sign_up("ada").await;
+    let token = site.add_device(&cookie).await;
+    let other = site.add_device(&cookie).await;
+
+    let put = async |token: &str, key: &str, base: u64, save: &[u8]| {
+        let path = format!("/v1/saves/{key}/{base}");
+        site.device(token, "PUT", &path, &upload(save)).await.status
+    };
+    assert_eq!(put(&token, "nds:AMCE-1", 0, b"one").await, 200);
+    assert_eq!(put(&token, "nds:AMCE-1", 0, b"two").await, 409);
+    assert_eq!(put(&other, "nds:AMCE-1", 1, b"two").await, 200);
+    assert_eq!(put(&token, "nds:AAAE-1", 0, b"a").await, 200);
+    assert_eq!(put(&token, "nds:BBBE-1", 0, b"b").await, 507);
+    assert_eq!(put(&token, "nds:AMCE-1", 2, &[0xFF; 9]).await, 400);
+    assert_eq!(put("wrong", "nds:AMCE-1", 2, b"x").await, 401);
+    let list = site.device(&token, "GET", "/v1/saves", b"").await.json();
+    assert_eq!(list["saves"][1]["revision"], 2);
+
+    let profile = site.ask("GET", "profile", &cookie, json!({})).await;
+    assert!(!String::from_utf8_lossy(&profile.body).contains(&token));
+    let profile = profile.json();
+    let game = &profile["games"][1];
+    assert_eq!(
+        (&game["key"], &game["title"]),
+        (&json!("nds:AMCE-1"), &json!("Mario"))
+    );
+    assert_eq!(game["revisions"][0]["revision"], 2);
+    assert_eq!(game["revisions"][0]["device"], "3DS");
+    assert!(profile["devices"][0]["seen"].is_u64());
+
+    // Back to the first one, for every device.
+    let answer = site
+        .ask("POST", "saves/nds:AMCE-1/1", &cookie, json!({}))
+        .await;
+    assert_eq!(answer.status, 200);
+    let save = site
+        .ask("GET", "saves/nds:AMCE-1/3", &cookie, json!({}))
+        .await;
+    assert_eq!(save.body, b"one");
+    let name = save.headers["content-disposition"].to_str().unwrap();
+    assert_eq!(name, "attachment; filename=\"AMCE-1.sav\"");
+    let answer = site
+        .ask("DELETE", "saves/nds:AMCE-1", &cookie, json!({}))
+        .await;
+    assert_eq!(answer.status, 200);
+    let answer = site
+        .ask("DELETE", "saves/nds:AMCE-1", &cookie, json!({}))
+        .await;
+    assert_eq!(answer.status, 404);
+
+    let id = profile["devices"][0]["id"].as_str().unwrap();
+    let path = format!("devices/{id}");
+    site.ask("DELETE", &path, &cookie, json!({})).await;
+    let status = async |token| site.device(token, "GET", "/v1/saves", b"").await.status;
+    assert_eq!((status(&token).await, status(&other).await), (401, 200));
+
+    let form = |password| json!({ "password": password });
+    let answer = site.ask("POST", "delete", &cookie, form("wrong")).await;
+    assert_eq!(answer.status, 403);
+    let answer = site.ask("POST", "delete", &cookie, form("password")).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(status(&other).await, 401);
+    // Whoever takes the name next starts from nothing.
+    let cookie = site.sign_up("ada").await;
+    let profile = site.ask("GET", "profile", &cookie, json!({})).await;
+    assert_eq!(profile.json()["games"], json!([]));
+}
+
+#[tokio::test]
+async fn tells_each_device_an_address_it_can_use() {
+    let addresses = async |site: &Site, host: &str, proto: &str| {
+        let form = json!({ "user": "ada", "password": "password" });
+        let cookie = match site.ask("POST", "login", "", form).await {
+            answer if answer.status == 200 => answer.cookie(),
+            _ => site.sign_up("ada").await,
+        };
+        let request = Request::get("/api/profile")
+            .header("host", host)
+            .header("x-forwarded-proto", proto)
+            .header("cookie", cookie);
+        let answer = site.send(request.body(Body::empty()).unwrap()).await;
+        let answer = answer.json();
+        (answer["address"].clone(), answer["console"].clone())
+    };
+    let site = Site::new();
+    let lan = json!("http://10.0.0.2:8766");
+    assert_eq!(
+        addresses(&site, "10.0.0.2:8766", "").await,
+        (lan.clone(), lan.clone())
+    );
+    let (computer, console) = addresses(&site, "me.example", "https").await;
+    assert_eq!(
+        (computer, console),
+        (json!("https://me.example"), Value::Null)
+    );
+    assert!(addresses(&site, "localhost:8766", "").await.1.is_null());
+    assert!(addresses(&site, "evil/#", "").await.0.is_null());
+
+    let site = Site::with(|c| c.console_url = Some("http://10.0.0.2:8766/".into()));
+    assert_eq!(addresses(&site, "me.example", "https").await.1, lan);
+
+    let cookie = json!({ "user": "ada", "password": "password" });
+    let cookie = site.ask("POST", "login", "", cookie).await.cookie();
+    let form = json!({ "name": "3DS", "console": true });
+    let device = site.ask("POST", "devices", &cookie, form).await.json();
+    let code = device["code"].as_str().unwrap();
+    assert!(code.starts_with("conchiglia:http://10.0.0.2:8766#ada:"));
+    let qr = device["qr"].as_array().unwrap();
+    // Small enough for the camera of the console.
+    assert!(qr.len() <= 37, "{}", qr.len());
+}

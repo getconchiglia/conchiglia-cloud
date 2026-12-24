@@ -1,0 +1,30 @@
+[package]
+name = "conchiglia-cloud"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+description = "Shares Nintendo DS saves between Conchiglia and Conchiglia 3DS"
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+getrandom = "0.4.4"
+hmac = "0.13.0"
+miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+qrcodegen = "1.8.0"
+redb = "5.0.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
