@@ -16,7 +16,7 @@ use axum::extract::{Json, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,8 +27,8 @@ use crate::accounts::{
 };
 use crate::now;
 use crate::protocol::{
-    LIST_PATH, MAX_BODY, NONCE_HEADER, SIGNATURE_HEADER, USER_HEADER, connection_code, decompress,
-    is_valid_key,
+    CHANGES_PATH, MAX_BODY, NAMES_PATH, NONCE_HEADER, OLD_PATH, SAVES_PATH, SIGNATURE_HEADER,
+    USER_HEADER, VERSIONS, VERSIONS_PATH, connection_code, decompress, is_valid_key,
 };
 use crate::store::{Limits, Save, Stores};
 use crate::sync::{self, Call};
@@ -108,7 +108,7 @@ pub fn router(config: Config) -> Router {
         .route("/delete", post(delete_account))
         .route("/devices", post(add_device))
         .route("/devices/{id}", delete(remove_device))
-        .route("/saves/{key}", delete(delete_save))
+        .route("/saves/{key}", delete(delete_save).put(rename_save))
         .route("/saves/{key}/{revision}", get(download).post(restore))
         .layer(middleware::from_fn(only_from_our_page));
     let page = |kind: &'static str, content: &'static [u8]| {
@@ -135,14 +135,32 @@ pub fn router(config: Config) -> Router {
         .route("/icon.svg", icon)
         .route("/ConsoleSans.ttf", font)
         .route("/health", get(|| async { "ok" }))
+        .route(VERSIONS_PATH, get(|| async { Json(VERSIONS) }))
         .nest("/api", api)
-        .route(LIST_PATH, get(device))
+        .layer(middleware::map_response(protect))
+        // Without all those headers, which would be longer than most of the answers.
+        .merge(devices())
+        .with_state(shared)
+}
+
+/// The paths in `PROTOCOL.md`.
+fn devices() -> Router<App> {
+    Router::new()
+        .route(&format!("{CHANGES_PATH}/{{mark}}"), get(device))
+        .route(&format!("{NAMES_PATH}/{{key}}"), put(device))
         .route(
-            &format!("{LIST_PATH}/{{key}}/{{revision}}"),
+            &format!("{SAVES_PATH}/{{key}}/{{base}}"),
+            put(device).delete(device),
+        )
+        .route(
+            &format!("{SAVES_PATH}/{{key}}/{{revision}}/{{from}}"),
+            get(device),
+        )
+        .route(OLD_PATH, get(device))
+        .route(
+            &format!("{OLD_PATH}/{{key}}/{{revision}}"),
             get(device).put(device),
         )
-        .layer(middleware::map_response(protect))
-        .with_state(shared)
 }
 
 /// Runs until the program is told to stop.
@@ -325,11 +343,14 @@ async fn profile(State(app): State<App>, headers: HeaderMap) -> Answer {
                 let about = |s: &Save| {
                     json!({
                         "revision": s.revision, "modified": s.modified,
-                        "size": s.size, "device": s.device,
+                        "size": s.size, "device": s.device, "deleted": s.is_deletion(),
                     })
                 };
                 let revisions_json: Vec<_> = revisions.iter().map(about).collect();
-                json!({ "key": key, "title": revisions[0].title, "revisions": revisions_json })
+                json!({
+                    "key": key, "title": revisions[0].title, "name": revisions[0].name,
+                    "revisions": revisions_json,
+                })
             })
             .collect();
         // The tokens are only shown once.
@@ -558,8 +579,28 @@ async fn delete_save(
 ) -> Answer {
     work(&app, move |app| {
         let (user, _) = app.signed_in(&headers)?;
-        let found = app.stores.of(&user)?.delete(&key)?;
+        let found = app.stores.of(&user)?.remove(&key)?;
         found.then(|| Json(json!({}))).ok_or(NOT_FOUND)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct NewName {
+    name: String,
+}
+
+async fn rename_save(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(form): Json<NewName>,
+) -> Answer {
+    work(&app, move |app| {
+        let (user, _) = app.signed_in(&headers)?;
+        let name = sync::clean(&form.name, sync::MAX_NAME);
+        let renamed = app.stores.of(&user)?.rename(&key, &name)?;
+        renamed.map(|_| Json(json!({}))).ok_or(NOT_FOUND)
     })
     .await
 }
@@ -632,7 +673,10 @@ async fn device(State(app): State<App>, request: Request) -> Response<Body> {
             Err(problem) => return problem.into_response(),
         };
         let status = StatusCode::from_u16(reply.status).expect("one of ours");
-        let mut response = (status, reply.body).into_response();
+        // Never to be answered from a copy. The rest is of no use to a device.
+        let headers = [(header::CACHE_CONTROL, "no-store")];
+        let mut response = (status, headers, reply.body).into_response();
+        response.headers_mut().remove(header::CONTENT_TYPE);
         if let Some(signature) = reply.signature.and_then(|s| s.parse().ok()) {
             response.headers_mut().insert(SIGNATURE_HEADER, signature);
         }

@@ -6,6 +6,7 @@
 //! - [`accounts`] and [`store`] keep what both need, in a folder for each user.
 
 pub mod accounts;
+pub mod patch;
 pub mod protocol;
 pub mod store;
 pub mod sync;

@@ -10,9 +10,15 @@ It runs on any machine that stays on, such as a home server, for one or more use
 
 - **Conflict handling**: the most recent save wins, earlier versions are kept, and an
   empty save never replaces progress.
-- **Web page**: each user can add devices, and download, restore or delete saves.
+- **Save slots**: up to ten saves for each game, with names that are the same on every
+  device.
+- **Little traffic**: devices only hear about what has changed, and only the parts of a
+  save that are different are sent. When nothing has changed, one small request is enough.
+- **Web page**: each user can add devices, and download, rename, restore or delete saves.
 - **One token for each device**: it is never sent over the network, and can be revoked
   without touching the other devices.
+- **Compatibility check**: devices tell the user when the server or the app is too old for
+  the other one.
 - **Several users**, who sign up with an invitation code.
 - **Simple to run**: one container, one volume, and no external database.
 
@@ -91,8 +97,8 @@ The variables go in `.env`, or in the environment of the container manager in us
 | --- | --- | --- |
 | `CONCHIGLIA_CLOUD_INVITE` | empty | Invitation code to create an account. When empty, sign-ups are closed |
 | `CONCHIGLIA_CLOUD_PORT` | `8766` | Port on the machine |
-| `CONCHIGLIA_CLOUD_GAMES` | `200` | Games for each user. Beyond it new ones are refused, and the others go on |
-| `CONCHIGLIA_CLOUD_REVISIONS` | `3` | Saves kept for each game, including the current one |
+| `CONCHIGLIA_CLOUD_GAMES` | `200` | Saves for each user, counting every slot of a game. Beyond it new ones are refused, and the others go on |
+| `CONCHIGLIA_CLOUD_REVISIONS` | `3` | Versions kept of each save, including the current one |
 | `CONCHIGLIA_CLOUD_URL` | address of the page | Address given to computers |
 | `CONCHIGLIA_CLOUD_CONSOLE_URL` | address of the page | Address given to consoles. It has to begin with `http://` |
 | `CONCHIGLIA_CLOUD_NETWORK` | none | Docker network of a reverse proxy. Only used [with `compose.proxy.yaml`](docs/ADMINISTRATION.md#access-from-outside) |

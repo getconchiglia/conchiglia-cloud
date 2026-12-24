@@ -136,6 +136,7 @@ h2 { font-size: 21px; }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.tile.deleted { opacity: .5; }
 .tile .muted { margin-top: auto; color: #846068; }
 .tile, .button, input { outline: 0 solid transparent; transition: box-shadow .15s, background .15s; }
 .tile:hover, .tile:focus-visible {

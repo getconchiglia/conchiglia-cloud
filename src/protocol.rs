@@ -18,23 +18,74 @@ pub const USER_HEADER: &str = "x-conchiglia-user";
 pub const NONCE_HEADER: &str = "x-conchiglia-nonce";
 pub const SIGNATURE_HEADER: &str = "x-conchiglia-signature";
 
+/// The versions that this server understands. They are at [`VERSIONS_PATH`].
+#[derive(Serialize)]
+pub struct Versions {
+    pub server: &'static str,
+    pub oldest: u32,
+    pub newest: u32,
+}
+
+pub const VERSIONS: Versions = Versions {
+    server: "conchiglia-cloud",
+    oldest: 1,
+    newest: 2,
+};
+
+/// The same in every version, so that those that do not understand each other find out.
+pub const VERSIONS_PATH: &str = "/protocol";
+/// The paths are in `PROTOCOL.md`.
+pub const CHANGES_PATH: &str = "/v2/changes";
+pub const SAVES_PATH: &str = "/v2/saves";
+pub const NAMES_PATH: &str = "/v2/names";
 /// `GET` lists the saves. `/KEY/REVISION` after it is one of them, or in a `PUT` the
 /// revision that the new one is based on.
-pub const LIST_PATH: &str = "/v1/saves";
+pub const OLD_PATH: &str = "/v1/saves";
+
+/// What has changed since the mark in the request.
+#[derive(Serialize)]
+pub struct News<S> {
+    pub now: u64,
+    pub mark: String,
+    pub all: bool,
+    pub saves: Vec<S>,
+}
 
 #[derive(Serialize)]
-pub struct Listing<S> {
+pub struct OldListing<S> {
     pub now: u64,
     pub saves: Vec<S>,
 }
 
-/// Comes before the save in an upload, on a line of its own.
+/// The last revision of a save, for devices.
+#[derive(Serialize)]
+pub struct Brief {
+    pub key: String,
+    pub revision: u64,
+    pub modified: u64,
+    pub hash: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// Comes before the data in an upload, on a line of its own.
 #[derive(Deserialize)]
 pub struct Upload {
     pub modified: u64,
     pub hash: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The data is a patch for this revision, or the whole save if it is 0.
+    #[serde(default)]
+    pub from: u64,
+}
+
+/// Comes before the data in a download, on a line of its own.
+#[derive(Serialize)]
+pub struct Download {
+    pub from: u64,
 }
 
 /// Keys are part of a path.
@@ -60,6 +111,11 @@ pub fn hash(save: &[u8]) -> String {
 /// Whether nothing was ever saved in it.
 pub fn is_blank(save: &[u8]) -> bool {
     save.iter().all(|b| matches!(b, 0 | 0xFF))
+}
+
+/// Made once and read by every device, so it is worth some effort.
+pub fn compress(data: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(data, 8)
 }
 
 pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {

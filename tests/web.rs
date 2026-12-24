@@ -3,7 +3,8 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
-use conchiglia_cloud::protocol::{hash, to_hex};
+use conchiglia_cloud::patch::{apply, diff};
+use conchiglia_cloud::protocol::{decompress, hash, to_hex};
 use conchiglia_cloud::store::Limits;
 use conchiglia_cloud::web::{Config, router};
 use hmac::{Hmac, KeyInit, Mac};
@@ -206,6 +207,7 @@ async fn other_sites_can_do_nothing() {
         ("POST", "devices"),
         ("DELETE", "devices/x"),
         ("DELETE", "saves/nds:A"),
+        ("PUT", "saves/nds:A"),
         ("POST", "saves/nds:A/1"),
         ("GET", "saves/nds:A/1"),
         ("POST", "logout"),
@@ -293,6 +295,124 @@ async fn devices_share_saves_until_they_are_removed() {
     let cookie = site.sign_up("ada").await;
     let profile = site.ask("GET", "profile", &cookie, json!({})).await;
     assert_eq!(profile.json()["games"], json!([]));
+}
+
+/// What a device sends and gets with version 2.
+#[tokio::test]
+async fn only_what_has_changed_travels() {
+    let site = Site::new();
+    let cookie = site.sign_up("ada").await;
+    let token = site.add_device(&cookie).await;
+    let ask =
+        async |method: &str, path: &str, body: &[u8]| site.device(&token, method, path, body).await;
+    let news = async |mark: &str| {
+        let answer = ask("GET", &format!("/v2/changes/{mark}"), b"").await;
+        assert_eq!(answer.status, 200);
+        serde_json::from_slice::<Value>(&decompress(&answer.body).unwrap()).unwrap()
+    };
+    let send = |about: Value, data: &[u8]| {
+        let mut body = format!("{about}\n").into_bytes();
+        body.extend(miniz_oxide::deflate::compress_to_vec_zlib(data, 6));
+        body
+    };
+    // Without a signature: those that cannot sign have to understand it too.
+    let versions = Request::get("/protocol").body(Body::empty()).unwrap();
+    let versions = site.send(versions).await.json();
+    let expected = json!({ "server": "conchiglia-cloud", "oldest": 1, "newest": 2 });
+    assert_eq!(versions, expected);
+    let nothing = news("0").await;
+    assert_eq!(
+        (&nothing["all"], &nothing["saves"]),
+        (&json!(true), &json!([]))
+    );
+
+    // Hard to compress, as the worst of saves.
+    let first: Vec<u8> = (0..60_000_u32)
+        .flat_map(|i| Sha256::digest(i.to_le_bytes())[..2].to_vec())
+        .collect();
+    let mut second = first.clone();
+    second[70_000..70_100].fill(7);
+    let about = json!({ "modified": 5, "hash": hash(&first), "title": "Mario", "name": "One\n" });
+    let done = ask("PUT", "/v2/saves/nds:A.1/0", &send(about, &first)).await;
+    assert_eq!(done.json()["before"], nothing["mark"]);
+    let mark = done.json()["mark"].as_str().unwrap().to_owned();
+
+    let about = |from: u64| json!({ "modified": 6, "hash": hash(&second), "from": from });
+    let patch = send(about(1), &diff(&first, &second));
+    assert!(patch.len() < 200, "{}", patch.len());
+    let lost = send(about(9), &diff(&first, &second));
+    assert_eq!(ask("PUT", "/v2/saves/nds:A.1/1", &lost).await.status, 410);
+    let wrong = send(about(1), &diff(&second, &first));
+    assert_eq!(ask("PUT", "/v2/saves/nds:A.1/1", &wrong).await.status, 400);
+    let done = ask("PUT", "/v2/saves/nds:A.1/1", &patch).await;
+    assert_eq!((done.status, &done.json()["revision"]), (200, &json!(2)));
+    let late = ask("PUT", "/v2/saves/nds:A.1/1", &patch).await;
+    assert_eq!((late.status, &late.json()["revision"]), (409, &json!(2)));
+
+    let expected = json!([{
+        "key": "nds:A.1", "revision": 2, "modified": 6, "hash": hash(&second), "name": "One",
+    }]);
+    let seen = news(&mark).await;
+    assert_eq!((&seen["all"], &seen["saves"]), (&json!(false), &expected));
+    let same = ask(
+        "GET",
+        &format!("/v2/changes/{}", seen["mark"].as_str().unwrap()),
+        b"",
+    )
+    .await;
+    assert!(same.body.len() < 100, "{}", same.body.len());
+    let headers = same
+        .headers
+        .iter()
+        .map(|(n, v)| n.as_str().len() + v.len() + 4);
+    assert!(headers.sum::<usize>() < 200, "{:?}", same.headers);
+
+    for (from, used, longest) in [(1, 1, 200), (0, 0, 130_000), (7, 0, 130_000)] {
+        let path = format!("/v2/saves/nds:A.1/2/{from}");
+        let got = ask("GET", &path, b"").await;
+        assert!(got.body.len() < longest, "{}", got.body.len());
+        let end = got.body.iter().position(|b| *b == b'\n').unwrap();
+        assert_eq!(got.body[..end], *format!("{{\"from\":{used}}}").as_bytes());
+        let data = decompress(&got.body[end + 1..]).unwrap();
+        let save = if used > 0 {
+            apply(&first, &data).unwrap()
+        } else {
+            data
+        };
+        assert!(save == second);
+    }
+
+    let renamed = ask("PUT", "/v2/names/nds:A.1", "Città ".as_bytes()).await;
+    assert_eq!(renamed.json()["before"], seen["mark"]);
+    assert_eq!(ask("PUT", "/v2/names/nds:B", b"x").await.status, 404);
+    let game = site.ask("GET", "profile", &cookie, json!({})).await.json()["games"][0].clone();
+    assert_eq!(
+        (&game["name"], &game["title"]),
+        (&json!("Città"), &json!("Mario"))
+    );
+    let form = json!({ "name": "Page" });
+    let path = "saves/nds:A.1";
+    assert_eq!(site.ask("PUT", path, &cookie, form).await.status, 200);
+    assert_eq!(news("0").await["saves"][0]["name"], "Page");
+
+    // Deleted for all, also for those that only know version 1.
+    assert_eq!(ask("DELETE", "/v2/saves/nds:A.1/1", b"").await.status, 409);
+    assert_eq!(ask("DELETE", "/v2/saves/nds:B/0", b"").await.status, 404);
+    let deleted = ask("DELETE", "/v2/saves/nds:A.1/2", b"").await;
+    assert_eq!(deleted.json()["revision"], 3);
+    assert_eq!(news("0").await["saves"][0]["hash"], "");
+    assert_eq!(ask("GET", "/v2/saves/nds:A.1/3/0", b"").await.status, 404);
+    let old = ask("GET", "/v1/saves", b"").await.json();
+    assert_eq!(old["saves"], json!([]));
+    // The page brings it back.
+    let path = "saves/nds:A.1/2";
+    let answer = site.ask("POST", path, &cookie, json!({})).await;
+    assert_eq!(answer.status, 200);
+    let back = news("0").await["saves"][0].clone();
+    assert_eq!(
+        (&back["revision"], &back["name"]),
+        (&json!(4), &json!("Page"))
+    );
 }
 
 #[tokio::test]

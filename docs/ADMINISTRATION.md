@@ -21,6 +21,9 @@ docker compose up --build --detach
 
 Accounts and saves are in a volume, and stay.
 
+Update the server before the apps on the devices. A newer server still works with the
+older apps, but a newer app may refuse an older server, and says so.
+
 ## Users
 
 ```sh
@@ -117,5 +120,9 @@ messages.
 | Nobody can sign up | `CONCHIGLIA_CLOUD_INVITE` is empty. Set it, then run `docker compose up --detach` |
 | Devices stopped working after the address changed | Give the machine a fixed address, then add the devices again or correct the server in their settings |
 | The port is already in use | Set `CONCHIGLIA_CLOUD_PORT` to another one, then run `docker compose up --detach` |
+| A device says that the server is too old | Update the server, as [above](#updating) |
+| A device says that the server is too new | Update the app on that device |
+| A device says that the answer does not come from a Conchiglia Cloud server | The address in its settings is that of something else, such as another service behind the same proxy. Correct it, or scan the connection code again |
+| A save was deleted by mistake | On the page, open the game and restore an earlier version. The devices receive it the next time |
 | A new game is refused | The user has as many games as allowed. Delete some on the page, or raise `CONCHIGLIA_CLOUD_GAMES` |
 | A user has forgotten the password | Print a new one with the command `password` |

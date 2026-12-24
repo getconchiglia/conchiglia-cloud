@@ -12,7 +12,9 @@ const TEXTS = {
     of: "{} of {}",
     no_games: "No saves yet. Add a device, and play.",
     no_devices: "No devices yet. Each one gets a token of its own.",
-    versions: ["1 version", "{} versions"],
+    versions: ["1 version", "{} versions"], deleted: "Deleted", slot: "Slot {}",
+    rename: "Rename", slot_name: "Name of this save slot", save: "Save",
+    renamed: "Renamed. Devices get the name the next time they synchronize.",
     current: "Current", from: "from {}", restore: "Restore", download: "Download",
     restore_ask: "Bring this version back to every device?",
     restored: "The version is current again. Devices get it the next time they synchronize.",
@@ -55,7 +57,9 @@ const TEXTS = {
     of: "{} di {}",
     no_games: "Ancora nessun salvataggio. Aggiungi un dispositivo e gioca.",
     no_devices: "Ancora nessun dispositivo. Ognuno riceve un token tutto suo.",
-    versions: ["1 versione", "{} versioni"],
+    versions: ["1 versione", "{} versioni"], deleted: "Eliminato", slot: "Slot {}",
+    rename: "Rinomina", slot_name: "Nome di questo slot", save: "Salva",
+    renamed: "Rinominato. I dispositivi riceveranno il nome alla prossima sincronizzazione.",
     current: "Attuale", from: "da {}", restore: "Ripristina", download: "Scarica",
     restore_ask: "Riportare questa versione su tutti i dispositivi?",
     restored: "La versione è di nuovo quella attuale. I dispositivi la riceveranno alla prossima sincronizzazione.",
@@ -248,37 +252,50 @@ function letter(game) {
   return node;
 }
 
-/** Other save numbers of the console come after a dot. */
+/** With the name of the save slot. All but the first have a number after a dot. */
 function name(game) {
-  const slot = game.key.split(".")[1];
-  return (game.title || game.key) + (slot ? ` (${slot})` : "");
+  const number = game.key.split(".")[1];
+  const slot = game.name || (number && fill(T.slot, number));
+  return (game.title || game.key) + (slot ? ` · ${slot}` : "");
 }
 
 function drawGames() {
-  const games = profile.games.sort((a, b) => b.revisions[0].modified - a.revisions[0].modified);
-  const tile = (game) => el("button.tile", { type: "button", onclick: () => showGame(game) },
+  const last = (game) => game.revisions[0];
+  const games = profile.games.sort((a, b) => last(a).deleted - last(b).deleted || last(b).modified - last(a).modified);
+  const tile = (game) => el("button.tile" + (last(game).deleted ? ".deleted" : ""), { type: "button", onclick: () => showGame(game) },
     letter(game), el("span", {}, name(game)),
-    el("span.muted.small", {}, ago(game.revisions[0].modified)));
+    el("span.muted.small", {}, last(game).deleted ? T.deleted : ago(last(game).modified)));
   return games.length ? el("div.grid", {}, games.map(tile)) : el("p.muted", {}, T.no_games);
 }
 
 function showGame(game) {
   const path = `saves/${encodeURIComponent(game.key)}`;
+  const deleted = game.revisions[0].deleted;
   const row = (r, index) => el("li.row", {},
-    el("span.dot" + (index ? "" : ".good")),
+    el("span.dot" + (index || deleted ? "" : ".good")),
     el("div.grow", {},
-      el("p", { title: exact(r.modified) }, ago(r.modified), index ? "" : ` · ${T.current}`),
+      el("p", { title: exact(r.modified) }, ago(r.modified), r.deleted ? ` · ${T.deleted}` : index ? "" : ` · ${T.current}`),
       el("p.muted.small", {}, [r.device && fill(T.from, r.device), r.size && bytes(r.size)].filter(Boolean).join(" · "))),
-    index ? button(T.restore, () => confirm(name(game), T.restore_ask, T.restore, async () => {
+    index && !r.deleted ? button(T.restore, () => confirm(name(game), T.restore_ask, T.restore, async () => {
       await ask("POST", `${path}/${r.revision}`);
       say(T.restored);
     })) : null,
-    el("a.button", { href: `api/${path}/${r.revision}`, download: true }, T.download));
+    r.deleted ? null : el("a.button", { href: `api/${path}/${r.revision}`, download: true }, T.download));
   open(name(game), el("p.muted.small", {}, `${game.key} · ${count(T.versions, game.revisions.length)}`),
     el("ul.rows", {}, game.revisions.map(row)),
     el("div.actions", {},
       button(T.delete_save, () => confirm(name(game), T.delete_save_ask, T.delete_save, () => ask("DELETE", path)), ".danger"),
+      deleted ? null : button(T.rename, () => renameGame(game, path)),
       cancel(T.close)));
+}
+
+function renameGame(game, path) {
+  open(name(game), form(async (values) => {
+    await ask("PUT", path, values);
+    dialog.close();
+    say(T.renamed);
+    await load();
+  }, T.save, [field(T.slot_name, "name", { value: game.name, maxlength: 40, required: false, autocomplete: "off", autofocus: true })], [cancel()]));
 }
 
 // Devices
@@ -376,7 +393,7 @@ function dockIcon(color, shapes) {
 function draw() {
   if (!profile.user) return showWelcome(false);
   const parts = {
-    games: [drawGames, fill(T.of, profile.games.length, profile.max_games)],
+    games: [drawGames, fill(T.of, profile.games.filter((g) => !g.revisions[0].deleted).length, profile.max_games)],
     devices: [drawDevices, fill(T.of, profile.devices.length, profile.max_devices)],
     account: [drawAccount, profile.user],
   };
