@@ -2,6 +2,8 @@ services:
   conchiglia-cloud:
     build: .
     image: conchiglia-cloud
+    # It is in no registry: container managers that pull before deploying would fail.
+    pull_policy: never
     # So that it stops at once instead of after ten seconds.
     init: true
     restart: unless-stopped
