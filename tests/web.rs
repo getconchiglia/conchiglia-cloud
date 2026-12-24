@@ -1,8 +1,10 @@
 //! The page and the devices, as seen from outside.
 
+use std::sync::{Arc, Mutex};
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request};
+use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use conchiglia_cloud::patch::{apply, diff};
 use conchiglia_cloud::protocol::{decompress, hash, to_hex};
 use conchiglia_cloud::store::Limits;
@@ -57,6 +59,7 @@ impl Site {
             invite: Some("friends".into()),
             url: None,
             console_url: None,
+            covers: None,
         };
         edit(&mut config);
         Self {
@@ -457,4 +460,89 @@ async fn tells_each_device_an_address_it_can_use() {
     let qr = device["qr"].as_array().unwrap();
     // Small enough for the camera of the console.
     assert!(qr.len() <= 37, "{}", qr.len());
+}
+
+/// A site with one cover, at an address of this computer, and the paths it was asked for.
+async fn cover_site() -> (String, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let answer = move |uri: Uri| async move {
+        seen.lock().unwrap().push(uri.path().to_owned());
+        match uri.path() {
+            "/ds/coverM/EN/AMCE.jpg" => (StatusCode::OK, COVER),
+            // Not a picture, whatever it says.
+            "/ds/coverM/US/FAKE.jpg" => (StatusCode::OK, &b"<html>"[..]),
+            "/ds/coverM/US/DOWE.jpg" => (StatusCode::BAD_GATEWAY, &b""[..]),
+            _ => (StatusCode::NOT_FOUND, &b""[..]),
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(answer)).await });
+    (format!("http://{address}"), asked)
+}
+
+const COVER: &[u8] = b"\xFF\xD8\xFFcover";
+
+#[tokio::test]
+async fn shows_the_covers_of_the_games_of_the_user() {
+    let (address, asked) = cover_site().await;
+    let asked = || std::mem::take(&mut *asked.lock().unwrap());
+    let site = Site::with(|c| {
+        c.covers = Some(address);
+        c.limits.games = 9;
+    });
+    let ada = site.sign_up("ada").await;
+    let token = site.add_device(&ada).await;
+    for key in ["AMCE-1", "AMCE-1.2", "FAKE-2", "DOWE-3", "tool-4"] {
+        let path = format!("/v2/saves/nds:{key}/0");
+        let sent = site.device(&token, "PUT", &path, &upload(b"save")).await;
+        assert_eq!(sent.status, 200, "{key}");
+    }
+    let cover = async |code: &str, cookie: &str| {
+        let path = format!("covers/{code}");
+        site.ask("GET", &path, cookie, json!({})).await
+    };
+    let profile = site.ask("GET", "profile", &ada, json!({})).await.json();
+    assert_eq!(profile["covers"], true);
+
+    // Once it is here, nobody has to ask for it again.
+    for _ in 0..2 {
+        let found = cover("AMCE", &ada).await;
+        assert_eq!((found.status, &*found.body), (200, COVER));
+        assert_eq!(found.headers["content-type"], "image/jpeg");
+        assert_eq!(found.headers["cache-control"], "private, max-age=604800");
+        assert_eq!(found.headers["x-content-type-options"], "nosniff");
+    }
+    let paths = ["/ds/coverM/US/AMCE.jpg", "/ds/coverM/EN/AMCE.jpg"];
+    assert_eq!(asked(), paths);
+    for _ in 0..2 {
+        assert_eq!(cover("FAKE", &ada).await.error().0, 404);
+    }
+    assert_eq!(asked().len(), 2, "it remembers that there is none");
+
+    // Only for those who have the game.
+    let bob = site.sign_up("bob").await;
+    assert_eq!(cover("AMCE", &bob).await.error().0, 404);
+    assert_eq!(cover("AMCE", "").await.error().0, 401);
+    for code in ["ADAE", "tool", "..%2Fada"] {
+        assert_eq!(cover(code, &ada).await.error().0, 404, "{code}");
+    }
+    assert!(asked().is_empty());
+
+    // A site in trouble is left alone for a while. What is here still works.
+    assert_eq!(cover("DOWE", &ada).await.error().0, 500);
+    assert_eq!(cover("DOWE", &ada).await.error().0, 404);
+    assert_eq!(asked().len(), 1);
+    assert_eq!(cover("AMCE", &ada).await.status, 200);
+
+    let without = Site::new();
+    let ada = without.sign_up("ada").await;
+    let token = without.add_device(&ada).await;
+    let path = "/v2/saves/nds:AMCE-1/0";
+    without.device(&token, "PUT", path, &upload(b"save")).await;
+    let profile = without.ask("GET", "profile", &ada, json!({})).await;
+    assert_eq!(profile.json()["covers"], false);
+    let answer = without.ask("GET", "covers/AMCE", &ada, json!({})).await;
+    assert_eq!(answer.error().0, 404);
 }

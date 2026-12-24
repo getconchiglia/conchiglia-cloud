@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand};
 use conchiglia_cloud::accounts::{Accounts, random_code};
+use conchiglia_cloud::covers;
 use conchiglia_cloud::store::Limits;
 use conchiglia_cloud::web::{self, Config};
 
@@ -43,6 +44,9 @@ enum Command {
         /// Address for consoles. It has to begin with http://
         #[arg(long, env = "CONCHIGLIA_CLOUD_CONSOLE_URL")]
         console_url: Option<String>,
+        /// Show the covers of the games on the web page, downloaded from an online database
+        #[arg(long, env = "CONCHIGLIA_CLOUD_COVERS", default_value_t = true, action = ArgAction::Set)]
+        covers: bool,
     },
     /// Add a user and print the password. Takes over the saves of a folder without a user
     Add { user: String },
@@ -81,6 +85,7 @@ fn main() -> Result<()> {
             invite,
             url,
             console_url,
+            covers,
         } => {
             let config = Config {
                 data,
@@ -88,6 +93,7 @@ fn main() -> Result<()> {
                 invite: filled(invite),
                 url: filled(url),
                 console_url: filled(console_url),
+                covers: covers.then(|| covers::SITE.to_owned()),
             };
             for url in config.url.iter().chain(&config.console_url) {
                 let known = url.starts_with("http://") || url.starts_with("https://");

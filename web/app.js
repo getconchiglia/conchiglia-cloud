@@ -11,6 +11,7 @@ const TEXTS = {
     games: "Games", devices: "Devices", account: "Account", logout: "Sign out",
     of: "{} of {}",
     no_games: "No saves yet. Add a device, and play.",
+    search: "Search", no_match: "No game matches.",
     no_devices: "No devices yet. Each one gets a token of its own.",
     versions: ["1 version", "{} versions"], deleted: "Deleted", slot: "Slot {}",
     rename: "Rename", slot_name: "Name of this save slot", save: "Save",
@@ -32,13 +33,16 @@ const TEXTS = {
     by_hand: "To type it instead", code: "Connection code", server: "Server", token: "Token",
     copy: "Copy", copied: "Copied", done: "Done", cancel: "Cancel", close: "Close",
     no_console: "A Nintendo 3DS cannot reach the address of this page: it needs one that begins with http:// and is not localhost. Open the page with such an address, or set CONCHIGLIA_CLOUD_CONSOLE_URL on the server.",
+    since: "Here since {}", usage: "Usage", access: "Access", deletion: "Deletion",
+    password_about: "After a change, other browsers have to sign in again. Devices go on as before.",
     change_password: "Change the password", current_password: "Current password",
     new_password: "New password, at least 8 characters", change: "Change",
     password_changed: "Password changed. Other browsers have to sign in again.",
     delete_account: "Delete the account", delete_account_ask: "This deletes your account and all the saves on this server, for good. Those on your devices stay.",
-    now: "just now",
+    delete: "Delete", now: "just now",
     e_name: "The user name can have up to 32 characters among a-z, 0-9, - and _.",
     e_password: "The password needs at least 8 characters.",
+    e_current: "The password is wrong.",
     e_taken: "That name is taken.", e_credentials: "The name or the password is wrong.",
     e_invite: "The invitation code is wrong.", e_closed: "This server takes no new accounts.",
     e_slow: "Too many attempts. Try again in ten minutes.",
@@ -56,6 +60,7 @@ const TEXTS = {
     games: "Giochi", devices: "Dispositivi", account: "Account", logout: "Esci",
     of: "{} di {}",
     no_games: "Ancora nessun salvataggio. Aggiungi un dispositivo e gioca.",
+    search: "Cerca", no_match: "Nessun gioco corrisponde.",
     no_devices: "Ancora nessun dispositivo. Ognuno riceve un token tutto suo.",
     versions: ["1 versione", "{} versioni"], deleted: "Eliminato", slot: "Slot {}",
     rename: "Rinomina", slot_name: "Nome di questo slot", save: "Salva",
@@ -77,13 +82,16 @@ const TEXTS = {
     by_hand: "Per inserirlo a mano", code: "Codice di connessione", server: "Server", token: "Token",
     copy: "Copia", copied: "Copiato", done: "Fatto", cancel: "Annulla", close: "Chiudi",
     no_console: "Un Nintendo 3DS non può raggiungere l'indirizzo di questa pagina: ne serve uno che inizi con http:// e non sia localhost. Apri la pagina con un indirizzo del genere, o imposta CONCHIGLIA_CLOUD_CONSOLE_URL sul server.",
+    since: "Qui dal {}", usage: "Utilizzo", access: "Accesso", deletion: "Eliminazione",
+    password_about: "Se la cambi, gli altri browser devono accedere di nuovo. I dispositivi continuano come prima.",
     change_password: "Cambia la password", current_password: "Password attuale",
     new_password: "Nuova password, almeno 8 caratteri", change: "Cambia",
     password_changed: "Password cambiata. Gli altri browser devono accedere di nuovo.",
     delete_account: "Elimina l'account", delete_account_ask: "Elimina per sempre il tuo account e tutti i salvataggi su questo server. Quelli sui tuoi dispositivi restano.",
-    now: "proprio ora",
+    delete: "Elimina", now: "proprio ora",
     e_name: "Il nome utente può avere fino a 32 caratteri tra a-z, 0-9, - e _.",
     e_password: "La password deve avere almeno 8 caratteri.",
+    e_current: "La password è sbagliata.",
     e_taken: "Quel nome è già preso.", e_credentials: "Il nome o la password è sbagliato.",
     e_invite: "Il codice d'invito è sbagliato.", e_closed: "Questo server non accetta nuovi account.",
     e_slow: "Troppi tentativi. Riprova tra dieci minuti.",
@@ -104,6 +112,8 @@ const toast = document.getElementById("toast");
 
 let profile = null;
 let tab = "games";
+/** What is being searched among the games. */
+let query = "";
 
 const fill = (text, ...values) => values.reduce((t, v) => t.replace("{}", v), text);
 const count = ([one, many], n) => (n === 1 ? one : fill(many, n));
@@ -152,7 +162,9 @@ async function ask(method, path, body) {
     dialog.close();
     await load();
   }
-  throw new Error(problem(answer.error));
+  // Whoever is signed in was not asked for the name.
+  const signedIn = answer.error === "credentials" && path !== "login";
+  throw new Error(problem(signedIn ? "current" : answer.error));
 }
 
 let hiding;
@@ -221,6 +233,7 @@ function confirm(title, text, actionText, action) {
 // Without an account
 
 function showWelcome(signingUp) {
+  query = "";
   const header = el("header", {}, el("img", { src: "icon.svg", alt: "" }),
     el("h1", {}, "Conchiglia Cloud"), el("p.muted", {}, T.tagline));
   const user = field(T.user, "user", { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 32, autofocus: true });
@@ -243,12 +256,29 @@ function showWelcome(signingUp) {
 
 // Games
 
-/** The same color for the same game, as with the icons of Conchiglia. */
-function letter(game) {
+/** The initial of a text, always in the same color for the same `seed`, as with the icons of Conchiglia. */
+function letter(text, seed) {
   let hue = 0;
-  for (const c of game.key.split(":")[1].slice(0, 4)) hue = (hue * 31 + c.codePointAt(0)) % 360;
-  const node = el("span.letter", { "aria-hidden": "true" }, [...name(game)][0].toUpperCase());
+  for (const c of seed) hue = (hue * 31 + c.codePointAt(0)) % 360;
+  const node = el("span.letter", { "aria-hidden": "true" }, [...text][0].toUpperCase());
   node.style.background = `linear-gradient(140deg, hsl(${hue} 65% 58%), hsl(${hue + 40} 60% 42%))`;
+  return node;
+}
+
+/** Those that the server could not find, so as not to ask again. */
+const missing = new Set();
+
+/** The cover of the game. Its letter is there until that arrives, or if there is none. */
+function picture(game) {
+  const node = el("span.picture", {}, letter(name(game), game.key.split(":")[1].slice(0, 4)));
+  const code = /^nds:([A-Z0-9]{4})-/.exec(game.key)?.[1];
+  if (!profile.covers || !code || missing.has(code)) return node;
+  const cover = el("img", {
+    src: `api/covers/${code}`, alt: "", loading: "lazy",
+    onload: () => node.replaceChildren(cover),
+    onerror: () => { missing.add(code); cover.remove(); },
+  });
+  node.append(cover);
   return node;
 }
 
@@ -263,10 +293,28 @@ function drawGames() {
   const last = (game) => game.revisions[0];
   const games = profile.games.sort((a, b) => last(a).deleted - last(b).deleted || last(b).modified - last(a).modified);
   const tile = (game) => el("button.tile" + (last(game).deleted ? ".deleted" : ""), { type: "button", onclick: () => showGame(game) },
-    letter(game), el("span", {}, name(game)),
+    picture(game), el("span.title", {}, name(game)),
     el("span.muted.small", {}, last(game).deleted ? T.deleted : ago(last(game).modified)));
-  return games.length ? el("div.grid", {}, games.map(tile)) : el("p.muted", {}, T.no_games);
+  if (!games.length) return { content: el("p.muted", {}, T.no_games) };
+
+  const tiles = games.map((game) => [tile(game), searchable(`${name(game)} ${game.key.split(":")[1]}`)]);
+  const nothing = el("p.muted", { role: "status" });
+  // Hidden rather than drawn again, or the covers would flash at every letter.
+  const search = () => {
+    const words = searchable(query).split(/\s+/);
+    for (const [node, text] of tiles) node.hidden = !words.every((word) => text.includes(word));
+    nothing.textContent = tiles.every(([node]) => node.hidden) ? T.no_match : "";
+  };
+  const input = el("input.search", {
+    type: "search", value: query, placeholder: T.search, "aria-label": T.search, autocomplete: "off", spellcheck: "false",
+    oninput: () => { query = input.value; search(); },
+  });
+  search();
+  return { tool: input, content: [el("div.grid", {}, tiles.map(([node]) => node)), nothing] };
 }
+
+/** Lowercase without accents. */
+const searchable = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 function showGame(game) {
   const path = `saves/${encodeURIComponent(game.key)}`;
@@ -281,7 +329,9 @@ function showGame(game) {
       say(T.restored);
     })) : null,
     r.deleted ? null : el("a.button", { href: `api/${path}/${r.revision}`, download: true }, T.download));
-  open(name(game), el("p.muted.small", {}, `${game.key} · ${count(T.versions, game.revisions.length)}`),
+  open(name(game),
+    el("div.about", {}, picture(game),
+      el("p.muted.small", {}, game.key, el("br"), count(T.versions, game.revisions.length))),
     el("ul.rows", {}, game.revisions.map(row)),
     el("div.actions", {},
       button(T.delete_save, () => confirm(name(game), T.delete_save_ask, T.delete_save, () => ask("DELETE", path)), ".danger"),
@@ -307,11 +357,12 @@ function drawDevices() {
       el("p.muted.small", {}, device.seen ? fill(T.used, ago(device.seen)) : T.never)),
     button(T.revoke, () => confirm(device.name, fill(T.revoke_ask, device.name), T.revoke,
       () => ask("DELETE", `devices/${device.id}`)), ".danger"));
-  return el("div.stack", {},
+  const content = el("div.stack", {},
     profile.devices.length ? el("ul.rows", {}, profile.devices.map(row)) : el("p.muted", {}, T.no_devices),
     el("div.actions", {},
       button(T.add_computer, () => nameDevice(false)),
       button(T.add_console, () => nameDevice(true), ".primary")));
+  return { content };
 }
 
 function nameDevice(console) {
@@ -359,19 +410,51 @@ function showDevice(device, console) {
 
 // Account
 
+const secret = (label, name, autocomplete, minlength) =>
+  field(label, name, { type: "password", autocomplete, minlength });
+
 function drawAccount() {
-  const secret = (label, name, autocomplete, minlength) =>
-    field(label, name, { type: "password", autocomplete, minlength });
-  return el("div.columns", {},
-    el("section.stack", {}, el("h3", {}, T.change_password), form(async (values, sent) => {
-      await ask("POST", "password", values);
-      sent.reset();
-      say(T.password_changed);
-    }, T.change, [secret(T.current_password, "current", "current-password"), secret(T.new_password, "new", "new-password", 8)])),
-    el("section.stack", {}, el("h3", {}, T.delete_account), el("p.muted", {}, T.delete_account_ask), form(async (values) => {
-      await ask("POST", "delete", values);
-      await load();
-    }, T.delete_account, [secret(T.password, "password", "current-password")], [], ".danger")));
+  const since = new Date(profile.created * 1000).toLocaleDateString(LANGUAGE, { dateStyle: "long" });
+  const signOut = async () => {
+    await ask("POST", "logout").catch((error) => say(error.message));
+    await load();
+  };
+  const row = (title, about, action) => el("li.row", {},
+    el("div.grow", {}, el("p", {}, title), el("p.muted.small", {}, about)), action);
+  const section = (title, ...content) => el("section.part", {}, el("h3", {}, title), ...content);
+  const content = el("div.profile", {},
+    el("div.who", {}, letter(profile.user, profile.user), el("h3.cut", {}, profile.user),
+      el("p.muted.small", {}, fill(T.since, since)), button(T.logout, signOut)),
+    el("div.stack", {},
+      section(T.usage, el("div.meters", {}, ["games", "devices"].map(meter))),
+      section(T.access, el("ul.rows", {}, row(T.password, T.password_about, button(T.change, changePassword)))),
+      section(T.deletion, el("ul.rows", {}, row(T.delete_account, T.delete_account_ask, button(T.delete, deleteAccount, ".danger"))))));
+  return { content };
+}
+
+/** How much of what is allowed is taken, on the way to where it is. */
+function meter(id) {
+  const [taken, most] = usage(id);
+  const part = el("span", { hidden: !taken });
+  part.style.width = `${Math.min(1, taken / most) * 100}%`;
+  return el("button.row.meter", { type: "button", onclick: () => go(id) },
+    el("span.grow", {}, T[id]), el("span.muted", {}, fill(T.of, taken, most)), el("span.bar", {}, part));
+}
+
+function changePassword() {
+  open(T.change_password, form(async (values) => {
+    await ask("POST", "password", values);
+    dialog.close();
+    say(T.password_changed);
+  }, T.change, [secret(T.current_password, "current", "current-password"), secret(T.new_password, "new", "new-password", 8)], [cancel()]));
+}
+
+function deleteAccount() {
+  open(T.delete_account, el("p", {}, T.delete_account_ask), form(async (values) => {
+    await ask("POST", "delete", values);
+    dialog.close();
+    await load();
+  }, T.delete_account, [secret(T.password, "password", "current-password")], [cancel()], ".danger"));
 }
 
 // The whole page
@@ -390,27 +473,31 @@ function dockIcon(color, shapes) {
   ]);
 }
 
+/** How many there are, and how many there may be. */
+function usage(id) {
+  const taken = { games: profile.games.filter((g) => !g.revisions[0].deleted), devices: profile.devices };
+  return [taken[id].length, profile[`max_${id}`]];
+}
+
+function go(id) {
+  tab = id;
+  draw();
+}
+
 function draw() {
   if (!profile.user) return showWelcome(false);
-  const parts = {
-    games: [drawGames, fill(T.of, profile.games.filter((g) => !g.revisions[0].deleted).length, profile.max_games)],
-    devices: [drawDevices, fill(T.of, profile.devices.length, profile.max_devices)],
-    account: [drawAccount, profile.user],
-  };
-  const [content, detail] = parts[tab];
-  const signOut = async () => {
-    await ask("POST", "logout").catch((error) => say(error.message));
-    await load();
-  };
+  const { content, tool } = { games: drawGames, devices: drawDevices, account: drawAccount }[tab]();
+  const detail = tab === "account" ? null : el("span.muted", {}, fill(T.of, ...usage(tab)));
   const slots = DOCK.map(([id, color, shapes]) => el("button", {
     type: "button", title: T[id], "aria-label": T[id], "aria-current": tab === id && "page",
-    onclick: () => { tab = id; draw(); },
+    onclick: () => go(id),
   }, dockIcon(color, shapes)));
   app.replaceChildren(el("div.app", {},
     el("header.top", {},
       el("div.glass.pill", {}, el("b", {}, "Conchiglia Cloud")),
-      el("div.glass.pill", {}, el("span.cut.extra", {}, profile.user), button(T.logout, signOut))),
-    el("section.glass.panel", {}, el("header", {}, el("h2.grow", {}, T[tab]), el("span.muted", {}, detail)), content()),
+      el("button.glass.pill.me", { type: "button", onclick: () => go("account"), "aria-label": `${T.account}: ${profile.user}` },
+        letter(profile.user, profile.user), el("span.cut", {}, profile.user))),
+    el("section.glass.panel", {}, el("header", {}, el("h2.grow", {}, T[tab]), tool, detail), content),
     el("nav.glass.dock", {}, slots)));
 }
 

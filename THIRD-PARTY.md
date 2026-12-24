@@ -10,3 +10,8 @@ What follows is included in the program under its own terms.
 
 The exact version of each library is in [`Cargo.lock`](Cargo.lock), and its source and
 license are on [crates.io](https://crates.io).
+
+## Covers
+
+Covers are not part of Conchiglia Cloud. When they are on, the server downloads them from
+[GameTDB](https://www.gametdb.com), and they belong to the publishers of the games.

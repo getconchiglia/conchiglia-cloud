@@ -25,6 +25,7 @@ use tokio::sync::Semaphore;
 use crate::accounts::{
     Account, Accounts, MAX_DEVICES, SESSION_SECONDS, is_valid_name, is_valid_password,
 };
+use crate::covers::{self, Covers};
 use crate::now;
 use crate::protocol::{
     CHANGES_PATH, MAX_BODY, NAMES_PATH, NONCE_HEADER, OLD_PATH, SAVES_PATH, SIGNATURE_HEADER,
@@ -39,6 +40,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const SYNCS_AT_ONCE: usize = 32;
 /// Checking a password takes 19 MB and a whole processor.
 const PASSWORDS_AT_ONCE: usize = 2;
+/// Not to weigh on a site that is not ours.
+const DOWNLOADS_AT_ONCE: usize = 4;
 const MAX_FAILURES: u32 = 10;
 const FORGET_FAILURES: Duration = Duration::from_secs(600);
 const MAX_DEVICE_NAME: usize = 40;
@@ -56,14 +59,18 @@ pub struct Config {
     pub url: Option<String>,
     /// The address for consoles, which cannot use HTTPS.
     pub console_url: Option<String>,
+    /// Where the covers come from: [`covers::SITE`], or `None` to do without.
+    pub covers: Option<String>,
 }
 
 struct Shared {
     config: Config,
     accounts: Accounts,
     stores: Stores,
+    covers: Covers,
     syncs: Semaphore,
     passwords: Semaphore,
+    downloads: Semaphore,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
@@ -94,9 +101,11 @@ pub fn router(config: Config) -> Router {
     let shared = Arc::new(Shared {
         accounts: Accounts::new(config.data.clone()),
         stores: Stores::new(config.data.clone()),
+        covers: Covers::new(&config.data, config.covers.clone()),
         config,
         syncs: Semaphore::new(SYNCS_AT_ONCE),
         passwords: Semaphore::new(PASSWORDS_AT_ONCE),
+        downloads: Semaphore::new(DOWNLOADS_AT_ONCE),
         failures: Mutex::default(),
     });
     let api = Router::new()
@@ -108,6 +117,7 @@ pub fn router(config: Config) -> Router {
         .route("/delete", post(delete_account))
         .route("/devices", post(add_device))
         .route("/devices/{id}", delete(remove_device))
+        .route("/covers/{code}", get(cover))
         .route("/saves/{key}", delete(delete_save).put(rename_save))
         .route("/saves/{key}/{revision}", get(download).post(restore))
         .layer(middleware::from_fn(only_from_our_page));
@@ -204,11 +214,13 @@ async fn protect(mut response: Response<Body>) -> Response<Body> {
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        // Profiles are private, and the files change with the program.
-        (header::CACHE_CONTROL, "no-store"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    // Profiles are private, and the files change with the program.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
@@ -368,6 +380,7 @@ async fn profile(State(app): State<App>, headers: HeaderMap) -> Answer {
             "max_devices": MAX_DEVICES,
             "games": games,
             "max_games": app.config.limits.games,
+            "covers": app.covers.is_on(),
             "address": address,
             "console": console,
         })))
@@ -642,6 +655,35 @@ async fn download(
         Ok((headers, save))
     })
     .await
+}
+
+/// The cover of one of the user's games: others would make this fetch anything.
+async fn cover(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Answer<impl IntoResponse> {
+    let wanted = code.clone();
+    let kept = work(&app, move |app| {
+        let (user, _) = app.signed_in(&headers)?;
+        let saves = app.stores.of(&user)?.list()?;
+        let is_theirs = saves.iter().any(|s| covers::code(&s.key) == Some(&*wanted));
+        if !app.covers.is_on() || !is_theirs {
+            return Err(NOT_FOUND);
+        }
+        Ok(app.covers.kept(&wanted)?)
+    });
+    let cover = if let Some(kept) = kept.await? {
+        kept
+    } else {
+        let _permit = app.downloads.acquire().await.expect("never closed");
+        work(&app, move |app| Ok(app.covers.download(&code)?)).await?
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "image/jpeg"),
+        (header::CACHE_CONTROL, "private, max-age=604800"),
+    ];
+    Ok((headers, cover.ok_or(NOT_FOUND)?))
 }
 
 /// A request of a device.

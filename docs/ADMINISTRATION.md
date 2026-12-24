@@ -5,6 +5,7 @@ The commands run in the folder of the project, on the machine with the server.
 - [Updating](#updating)
 - [Users](#users)
 - [Backup and restore](#backup-and-restore)
+- [Covers](#covers)
 - [Access from outside](#access-from-outside)
 - [Container managers](#container-managers)
 - [Removing the server](#removing-the-server)
@@ -64,6 +65,16 @@ docker compose run --rm --user root --volume "$PWD":/backup conchiglia-cloud \
   tar -xzf /backup/conchiglia-backup.tar.gz -C /data
 docker compose up --detach
 ```
+
+## Covers
+
+The web page shows the covers of the games. The server downloads each of them once from
+[GameTDB](https://www.gametdb.com), which gets the four letter code of the game and nothing
+else, and keeps them in the folder `.covers` of the volume. Browsers only talk to the server.
+A game without a cover shows its first letter, and is looked up again after a week.
+
+This is the only reason why the server connects to the internet. To avoid it, set
+`CONCHIGLIA_CLOUD_COVERS=false` in `.env`, then run `docker compose up --detach`.
 
 ## Access from outside
 
@@ -125,4 +136,5 @@ messages.
 | A device says that the answer does not come from a Conchiglia Cloud server | The address in its settings is that of something else, such as another service behind the same proxy. Correct it, or scan the connection code again |
 | A save was deleted by mistake | On the page, open the game and restore an earlier version. The devices receive it the next time |
 | A new game is refused | The user has as many games as allowed. Delete some on the page, or raise `CONCHIGLIA_CLOUD_GAMES` |
+| No game has a cover | The server cannot reach the internet, or `CONCHIGLIA_CLOUD_COVERS` is `false`. After a failure it tries again in five minutes, when the page is opened |
 | A user has forgotten the password | Print a new one with the command `password` |
