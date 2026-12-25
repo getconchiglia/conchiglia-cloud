@@ -3,3 +3,5 @@
 !Cargo.lock
 !src
 !web
+!LICENSE-*
+!THIRD-PARTY.md

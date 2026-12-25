@@ -1,11 +1,21 @@
+# Tests every change. Those on main also become the image that compose.yaml downloads, so
+# that small machines do not have to build it.
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
 
+# The last image to be published has to be that of the last commit.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
   test:
@@ -18,8 +28,47 @@ jobs:
       - run: cargo test --locked
 
   image:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      COMPOSE_FILE: compose.yaml:compose.build.yaml
     steps:
       - uses: actions/checkout@v4
       - run: docker compose up --build --detach --wait
       - run: curl --fail http://localhost:8766/health
+      # Nobody downloads it by this name: it waits for the tests, and for the other one.
+      - name: Upload the image
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+          NAME: ${{ env.IMAGE }}:${{ github.sha }}-${{ matrix.arch }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          docker tag conchiglia-cloud "$NAME"
+          docker push "$NAME"
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [test, image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Publish the images as one
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          docker buildx imagetools create \
+            --tag "$IMAGE:latest" --tag "$IMAGE:$GITHUB_SHA" \
+            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:latest"

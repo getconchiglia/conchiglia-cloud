@@ -1,0 +1,8 @@
+# Used together with compose.yaml, to build the image from these files instead of
+# downloading it: see README.md.
+services:
+  conchiglia-cloud:
+    build: .
+    # A name of its own, which is in no registry.
+    image: conchiglia-cloud
+    pull_policy: never
