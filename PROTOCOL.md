@@ -379,7 +379,8 @@ With the token `abcd-efgh`, the nonce `n` and the body `body`:
 
 The tests of both halves check them.
 
-For GBA games, which no test checks yet:
+For GBA games. The tests of `conchiglia-core` check the keys, and no test checks the hashes
+yet:
 
 | | |
 | --- | --- |
