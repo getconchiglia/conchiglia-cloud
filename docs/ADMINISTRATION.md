@@ -18,10 +18,12 @@ Make a [backup](#backup-and-restore), then:
 
 ```sh
 git pull
-docker compose up --build --detach
+docker compose pull
+docker compose up --detach
 ```
 
-Accounts and saves are in a volume, and stay.
+Accounts and saves are in a volume, and stay. The image is the one of the last change on
+GitHub that passed the tests, some minutes after it.
 
 Update the server before the apps on the devices. A newer server still works with the
 older apps, but a newer app may refuse an older server, and says so.
@@ -61,7 +63,7 @@ To restore it in a **new** installation, before starting the server there, copy 
 the folder of the project and run:
 
 ```sh
-docker compose build
+docker compose pull
 docker compose run --rm --user root --volume "$PWD":/backup conchiglia-cloud \
   tar -xzf /backup/conchiglia-backup.tar.gz -C /data
 docker compose up --detach
@@ -123,8 +125,9 @@ not go through the proxy.
 ## Container managers
 
 Tools that deploy from a Git repository only need its address, `compose.yaml` as the file
-to use, and `CONCHIGLIA_CLOUD_INVITE` in the environment. The image is built from the
-repository, so turn on the option that builds images when deploying.
+to use, and `CONCHIGLIA_CLOUD_INVITE` in the environment. The image is ready to be downloaded:
+turn on the option that pulls images when deploying, or updates do not arrive, and leave the
+one that builds them off.
 
 To join the network of a proxy, list both `compose.yaml` and `compose.proxy.yaml` as the
 files to use, in this order, and set `CONCHIGLIA_CLOUD_NETWORK`: see

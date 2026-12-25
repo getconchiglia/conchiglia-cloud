@@ -34,6 +34,8 @@ This guide runs the server on a machine of your home network. It takes a few min
 
 - Install [Docker](https://docs.docker.com/engine/install/) with the Compose plugin.
   `docker compose version` has to print a version.
+- The image is for 64-bit systems, on x86-64 or ARM processors. Small ARM boards are enough,
+  since nothing is compiled there.
 - Give the machine a fixed address in the settings of your router, since devices remember
   it. The guide calls it `SERVER-ADDRESS`: replace it with yours, such as the address that
   `hostname -I` prints on Linux.
@@ -52,11 +54,10 @@ guess. Whoever knows it can create an account.
 ### 3. Start the server
 
 ```sh
-docker compose up --build --detach
+docker compose up --detach
 ```
 
-The first start builds the image, and takes longer than the others. Then check that the
-server answers:
+The first start downloads the image. Then check that the server answers:
 
 ```sh
 curl http://SERVER-ADDRESS:8766/health
@@ -130,6 +131,13 @@ CONCHIGLIA_CLOUD_INVITE=friends cargo run -- serve
 
 The page is then at `http://localhost:8766`, and the data in `data`, which Git ignores. To
 add a console, open the page with the address of the computer instead.
+
+To try it in a container, build the image from the files here instead of downloading it. It
+compiles the whole server, which keeps a small machine busy for a while:
+
+```sh
+docker compose --file compose.yaml --file compose.build.yaml up --build --detach
+```
 
 Before proposing a change, run the same checks as the continuous integration:
 

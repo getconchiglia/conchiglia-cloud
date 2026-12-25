@@ -1,9 +1,8 @@
 services:
   conchiglia-cloud:
-    build: .
-    image: conchiglia-cloud
-    # It is in no registry: container managers that pull before deploying would fail.
-    pull_policy: never
+    # Built on GitHub from every change to this project. To build it here instead, add
+    # compose.build.yaml.
+    image: ghcr.io/getconchiglia/conchiglia-cloud:latest
     # So that it stops at once instead of after ten seconds.
     init: true
     restart: unless-stopped
