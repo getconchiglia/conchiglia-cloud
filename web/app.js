@@ -40,6 +40,10 @@ const TEXTS = {
     password_changed: "Password changed. Other browsers have to sign in again.",
     delete_account: "Delete the account", delete_account_ask: "This deletes your account and all the saves on this server, for good. Those on your devices stay.",
     delete: "Delete", now: "just now",
+    cheats: "Cheats", cheats_database: "Cheat database", cheats_own: "Yours", cheats_shared: "That of the server",
+    cheats_games: ["1 game", "{} games"], cheats_none: "None. Upload one to use cheats on your Nintendo 3DS.",
+    cheats_about: "A file usrcheat.dat of up to {}. Your devices take the cheats of their games from it, instead of from that of the server.",
+    file: "File", upload: "Upload", uploading: "Uploading the database…", cheats_sent: "Database uploaded.", cheats_remove: "Remove mine",
     e_name: "The user name can have up to 32 characters among a-z, 0-9, - and _.",
     e_password: "The password needs at least 8 characters.",
     e_current: "The password is wrong.",
@@ -48,6 +52,7 @@ const TEXTS = {
     e_slow: "Too many attempts. Try again in ten minutes.",
     e_device_name: "Give the device a name.", e_devices: "You have as many devices as allowed. Remove one first.",
     e_address: "The server does not know its own address.",
+    e_cheats: "This file is not a usrcheat.dat database.", e_cheats_large: "The file is too large.",
     e_signed_out: "Sign in again.", e_not_found: "It is no longer there.",
     e_failed: "Something went wrong on the server.", e_offline: "The server does not answer.",
   },
@@ -89,6 +94,10 @@ const TEXTS = {
     password_changed: "Password cambiata. Gli altri browser devono accedere di nuovo.",
     delete_account: "Elimina l'account", delete_account_ask: "Elimina per sempre il tuo account e tutti i salvataggi su questo server. Quelli sui tuoi dispositivi restano.",
     delete: "Elimina", now: "proprio ora",
+    cheats: "Trucchi", cheats_database: "Database dei trucchi", cheats_own: "Il tuo", cheats_shared: "Quello del server",
+    cheats_games: ["1 gioco", "{} giochi"], cheats_none: "Nessuno. Caricane uno per usare i trucchi sul tuo Nintendo 3DS.",
+    cheats_about: "Un file usrcheat.dat fino a {}. I tuoi dispositivi prendono da lì i trucchi dei loro giochi, invece che da quello del server.",
+    file: "File", upload: "Carica", uploading: "Carico il database…", cheats_sent: "Database caricato.", cheats_remove: "Rimuovi il mio",
     e_name: "Il nome utente può avere fino a 32 caratteri tra a-z, 0-9, - e _.",
     e_password: "La password deve avere almeno 8 caratteri.",
     e_current: "La password è sbagliata.",
@@ -97,6 +106,7 @@ const TEXTS = {
     e_slow: "Troppi tentativi. Riprova tra dieci minuti.",
     e_device_name: "Dai un nome al dispositivo.", e_devices: "Hai già il numero massimo di dispositivi. Prima rimuovine uno.",
     e_address: "Il server non conosce il proprio indirizzo.",
+    e_cheats: "Questo file non è un database usrcheat.dat.", e_cheats_large: "Il file è troppo grande.",
     e_signed_out: "Accedi di nuovo.", e_not_found: "Non c'è più.",
     e_failed: "Qualcosa è andato storto sul server.", e_offline: "Il server non risponde.",
   },
@@ -145,13 +155,15 @@ function drawing(size, shapes, title) {
   return svg;
 }
 
+/** `body` is a file, or what becomes JSON. */
 async function ask(method, path, body) {
+  const isFile = body instanceof Blob;
   let response;
   try {
     response = await fetch("api/" + path, {
       method,
-      headers: { "x-conchiglia-page": "1", ...(body && { "content-type": "application/json" }) },
-      body: body && JSON.stringify(body),
+      headers: { "x-conchiglia-page": "1", ...(body && !isFile && { "content-type": "application/json" }) },
+      body: isFile ? body : body && JSON.stringify(body),
     });
   } catch {
     throw new Error(T.e_offline);
@@ -185,7 +197,7 @@ function ago(time) {
   return T.now;
 }
 const exact = (time) => new Date(time * 1000).toLocaleString(LANGUAGE);
-const bytes = (n) => (n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const bytes = (n) => (n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${+(n / 1048576).toFixed(1)} MB`);
 
 const button = (text, action, kind = "") =>
   el("button.button" + kind, { type: "button", onclick: action }, text);
@@ -427,6 +439,7 @@ function drawAccount() {
       el("p.muted.small", {}, fill(T.since, since)), button(T.logout, signOut)),
     el("div.stack", {},
       section(T.usage, el("div.meters", {}, ["games", "devices"].map(meter))),
+      section(T.cheats, el("ul.rows", {}, row(T.cheats_database, aboutCheats(), button(profile.cheats ? T.change : T.upload, changeCheats)))),
       section(T.access, el("ul.rows", {}, row(T.password, T.password_about, button(T.change, changePassword)))),
       section(T.deletion, el("ul.rows", {}, row(T.delete_account, T.delete_account_ask, button(T.delete, deleteAccount, ".danger"))))));
   return { content };
@@ -439,6 +452,32 @@ function meter(id) {
   part.style.width = `${Math.min(1, taken / most) * 100}%`;
   return el("button.row.meter", { type: "button", onclick: () => go(id) },
     el("span.grow", {}, T[id]), el("span.muted", {}, fill(T.of, taken, most)), el("span.bar", {}, part));
+}
+
+function aboutCheats() {
+  if (!profile.cheats) return T.cheats_none;
+  const { own, name, games } = profile.cheats;
+  const parts = [own ? T.cheats_own : T.cheats_shared, name, games && count(T.cheats_games, games)];
+  return parts.filter(Boolean).join(" · ");
+}
+
+function changeCheats() {
+  const remove = async () => {
+    await ask("DELETE", "cheats").catch((error) => say(error.message));
+    dialog.close();
+    await load();
+  };
+  open(T.cheats_database, el("p", {}, fill(T.cheats_about, bytes(profile.max_cheats))), form(async ({ file }) => {
+    if (file.size > profile.max_cheats) throw new Error(T.e_cheats_large);
+    say(T.uploading);
+    // A fifth of the size, which also matters to the proxies on the way.
+    const compressed = file.stream().pipeThrough(new CompressionStream("deflate"));
+    await ask("PUT", "cheats", await new Response(compressed).blob());
+    dialog.close();
+    say(T.cheats_sent);
+    await load();
+  }, T.upload, [field(T.file, "file", { type: "file", accept: ".dat" })],
+  [profile.cheats?.own ? button(T.cheats_remove, remove, ".danger") : null, cancel()]));
 }
 
 function changePassword() {

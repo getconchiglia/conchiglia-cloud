@@ -6,6 +6,7 @@ The commands run in the folder of the project, on the machine with the server.
 - [Users](#users)
 - [Backup and restore](#backup-and-restore)
 - [Covers](#covers)
+- [Cheats](#cheats)
 - [Access from outside](#access-from-outside)
 - [Container managers](#container-managers)
 - [Removing the server](#removing-the-server)
@@ -73,8 +74,23 @@ The web page shows the covers of the games. The server downloads each of them on
 else, and keeps them in the folder `.covers` of the volume. Browsers only talk to the server.
 A game without a cover shows its first letter, and is looked up again after a week.
 
-This is the only reason why the server connects to the internet. To avoid it, set
-`CONCHIGLIA_CLOUD_COVERS=false` in `.env`, then run `docker compose up --detach`.
+To do without, set `CONCHIGLIA_CLOUD_COVERS=false` in `.env`, then run
+`docker compose up --detach`. The server only connects to the internet for covers and
+[cheats](#cheats): with both off, it never does.
+
+## Cheats
+
+Consoles ask the server for the cheats of a game. It takes them from
+[a database](https://github.com/szTheory/NDS-Cheat-Databases) online of December 2021, and
+only downloads the parts it needs, some 300 KB the first time and then a few KB for each
+game. They stay in the folder `.cheats` of the volume.
+
+Each user can upload another database on the page, under **Account**, such as a newer one. It
+has to be a `usrcheat.dat` of up to 64 MB, takes as much space on the server, and only counts
+for the devices of that user.
+
+With `CONCHIGLIA_CLOUD_CHEATS=false` nothing is downloaded, and only those who have uploaded a
+database have cheats.
 
 ## Access from outside
 
@@ -137,4 +153,6 @@ messages.
 | A save was deleted by mistake | On the page, open the game and restore an earlier version. The devices receive it the next time |
 | A new game is refused | The user has as many games as allowed. Delete some on the page, or raise `CONCHIGLIA_CLOUD_GAMES` |
 | No game has a cover | The server cannot reach the internet, or `CONCHIGLIA_CLOUD_COVERS` is `false`. After a failure it tries again in five minutes, when the page is opened |
+| A console says that the server has no cheat database | The server cannot reach the internet, or `CONCHIGLIA_CLOUD_CHEATS` is `false`. Upload a database on the page |
+| Uploading a cheat database fails | A proxy may refuse large requests: see [Access from outside](#access-from-outside) |
 | A user has forgotten the password | Print a new one with the command `password` |

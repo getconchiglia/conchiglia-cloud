@@ -15,3 +15,9 @@ license are on [crates.io](https://crates.io).
 
 Covers are not part of Conchiglia Cloud. When they are on, the server downloads them from
 [GameTDB](https://www.gametdb.com), and they belong to the publishers of the games.
+
+## Cheats
+
+The cheat database is not part of Conchiglia Cloud either. It is the work of DeadSkullzJr and
+those who contributed to it. The server downloads parts of it from
+[a mirror](https://github.com/szTheory/NDS-Cheat-Databases) under the AGPL 3.0.

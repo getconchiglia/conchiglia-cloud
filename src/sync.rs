@@ -4,11 +4,12 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::accounts::{Accounts, Device};
+use crate::cheats::{Cheats, Found};
 use crate::now;
 use crate::patch::{apply, diff};
 use crate::protocol::{
-    Brief, CHANGES_PATH, Download, NAMES_PATH, News, OLD_PATH, OldListing, SAVES_PATH, Secret,
-    Upload, compress, decompress, hash, is_blank, is_valid_key,
+    Brief, CHANGES_PATH, CHEATS_PATH, Download, NAMES_PATH, News, OLD_PATH, OldListing, SAVES_PATH,
+    Secret, Upload, compress, decompress, hash, is_blank, is_valid_key,
 };
 use crate::store::{Limits, Marks, Put, Save, Store, Stores};
 
@@ -32,7 +33,15 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-pub fn respond(accounts: &Accounts, stores: &Stores, limits: Limits, call: &Call) -> Reply {
+/// Where everything is kept.
+pub struct Kept<'a> {
+    pub accounts: &'a Accounts,
+    pub stores: &'a Stores,
+    pub cheats: &'a Cheats,
+}
+
+pub fn respond(kept: &Kept, limits: Limits, call: &Call) -> Reply {
+    let accounts = kept.accounts;
     let unsigned = |status| Reply {
         status,
         signature: None,
@@ -66,7 +75,7 @@ pub fn respond(accounts: &Accounts, stores: &Stores, limits: Limits, call: &Call
     if let Err(error) = accounts.saw(call.user, device) {
         eprintln!("{}: {error:#}", call.user);
     }
-    let answer = answer(stores, limits, call, device);
+    let answer = answer(kept, limits, call, device);
     let (status, body) = answer.unwrap_or_else(|error| {
         eprintln!("{} {method} {path}: {error:#}", call.user);
         (500, Vec::new())
@@ -78,8 +87,16 @@ pub fn respond(accounts: &Accounts, stores: &Stores, limits: Limits, call: &Call
     }
 }
 
-fn answer(stores: &Stores, limits: Limits, call: &Call, device: &Device) -> Result<(u16, Vec<u8>)> {
-    let store = &*stores.of(call.user)?;
+fn answer(kept: &Kept, limits: Limits, call: &Call, device: &Device) -> Result<(u16, Vec<u8>)> {
+    if let Some(game) = call.path.strip_prefix(CHEATS_PATH) {
+        let game = game.trim_start_matches('/');
+        return Ok(match kept.cheats.find(call.user, game)? {
+            Found::Cheats(section) => (200, compress(&section)),
+            Found::None => (404, Vec::new()),
+            Found::NoDatabase => (503, Vec::new()),
+        });
+    }
+    let store = &*kept.stores.of(call.user)?;
     if let Some(place) = call.path.strip_prefix(OLD_PATH) {
         return answer_old(store, limits, call, device, place);
     }

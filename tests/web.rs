@@ -60,6 +60,7 @@ impl Site {
             url: None,
             console_url: None,
             covers: None,
+            cheats: None,
         };
         edit(&mut config);
         Self {
@@ -321,7 +322,7 @@ async fn only_what_has_changed_travels() {
     // Without a signature: those that cannot sign have to understand it too.
     let versions = Request::get("/protocol").body(Body::empty()).unwrap();
     let versions = site.send(versions).await.json();
-    let expected = json!({ "server": "conchiglia-cloud", "oldest": 1, "newest": 2 });
+    let expected = json!({ "server": "conchiglia-cloud", "oldest": 1, "newest": 3 });
     assert_eq!(versions, expected);
     let nothing = news("0").await;
     assert_eq!(
@@ -545,4 +546,168 @@ async fn shows_the_covers_of_the_games_of_the_user() {
     assert_eq!(profile.json()["covers"], false);
     let answer = without.ask("GET", "covers/AMCE", &ada, json!({})).await;
     assert_eq!(answer.error().0, 404);
+}
+
+/// A database of cheats: its name, and the code and the section of each game. All have the
+/// same checksum.
+fn database(name: &str, games: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut bytes = b"R4 CheatCode".to_vec();
+    bytes.resize(0x10, 0);
+    bytes.extend(name.as_bytes());
+    bytes.resize(0x100, 0);
+    let mut start = 0x100 + 16 * (games.len() + 1);
+    for (code, section) in games {
+        bytes.extend(code.as_bytes());
+        bytes.extend(0x1A2B_3C4D_u32.to_le_bytes());
+        bytes.extend((start as u64).to_le_bytes());
+        start += section.len();
+    }
+    bytes.extend([0; 16]);
+    games.iter().for_each(|(_, section)| bytes.extend(*section));
+    bytes
+}
+
+/// A site with a file, at an address of this computer, and the parts it was asked for.
+async fn file_site(file: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let answer = move |headers: HeaderMap| async move {
+        let range = headers["range"].to_str().unwrap().to_owned();
+        let (start, end) = range[6..].split_once('-').unwrap();
+        let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+        seen.lock().unwrap().push(range);
+        let part = file[start..file.len().min(end + 1)].to_vec();
+        (StatusCode::PARTIAL_CONTENT, part)
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(answer)).await });
+    (format!("http://{address}/usrcheat.dat"), asked)
+}
+
+impl Site {
+    /// The status of an answer about cheats, and the section in it.
+    async fn cheats(&self, token: &str, game: &str) -> (u16, Vec<u8>) {
+        let path = format!("/v3/cheats/{game}");
+        let answer = self.device(token, "GET", &path, b"").await;
+        let section = match answer.status {
+            200 => decompress(&answer.body).unwrap(),
+            _ => answer.body,
+        };
+        (answer.status, section)
+    }
+
+    async fn send_database(&self, cookie: &str, file: &[u8]) -> Answer {
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/cheats")
+            .header("x-conchiglia-page", "1")
+            .header("cookie", cookie);
+        let file = miniz_oxide::deflate::compress_to_vec_zlib(file, 1);
+        self.send(request.body(file.into()).unwrap()).await
+    }
+}
+
+const GAME: &str = "ABCE-1A2B3C4D";
+
+#[tokio::test]
+async fn gives_devices_the_cheats_of_their_games() {
+    let file = database("Online (2021)", &[("ABCD", b"first"), ("ABCE", b"second")]);
+    let (address, asked) = file_site(file).await;
+    let asked = || std::mem::take(&mut *asked.lock().unwrap());
+    let site = Site::with(|c| c.cheats = Some(address));
+    let ada = site.sign_up("ada").await;
+    let token = site.add_device(&ada).await;
+    let about = async || {
+        let profile = site.ask("GET", "profile", &ada, json!({})).await;
+        profile.json()["cheats"].clone()
+    };
+    let unknown = json!({ "own": false, "name": "", "games": 0 });
+    assert_eq!(about().await, unknown, "nothing is downloaded for this");
+
+    // Only the parts that are needed, and only once.
+    for _ in 0..2 {
+        assert_eq!(site.cheats(&token, GAME).await, (200, b"second".into()));
+    }
+    assert_eq!(asked(), ["bytes=0-262143", "bytes=309-1048884"]);
+    assert_eq!(site.cheats(&token, "ABCD-1A2B3C4D").await.1, b"first");
+    assert_eq!(asked(), ["bytes=304-308"]);
+    for none in ["ABCD-1A2B3C4E", "ABCF-1A2B3C4D", "abcd-1A2B3C4D", "index"] {
+        assert_eq!(site.cheats(&token, none).await.0, 404, "{none}");
+    }
+    assert!(asked().is_empty());
+    let known = json!({ "own": false, "name": "Online (2021)", "games": 2 });
+    assert_eq!(about().await, known);
+    assert_eq!(
+        site.device("other", "GET", "/v3/cheats/A", b"")
+            .await
+            .status,
+        401
+    );
+}
+
+#[tokio::test]
+async fn takes_the_cheats_of_a_user() {
+    let (address, _) = file_site(database("Online", &[("ABCE", b"online")])).await;
+    let site = Site::with(|c| c.cheats = Some(address));
+    let ada = site.sign_up("ada").await;
+    let bob = site.sign_up("bob").await;
+    let token = site.add_device(&ada).await;
+    let own = async |cookie: &str| {
+        let profile = site.ask("GET", "profile", cookie, json!({})).await;
+        profile.json()["cheats"]["own"].clone()
+    };
+
+    let mine = database("Mine\u{1}", &[("ABCE", b"mine")]);
+    assert_eq!(site.send_database(&ada, &mine).await.status, 200);
+    assert_eq!(site.cheats(&token, GAME).await, (200, b"mine".into()));
+    assert_eq!(site.cheats(&token, "ABCD-1A2B3C4D").await.0, 404);
+    assert_eq!(
+        (own(&ada).await, own(&bob).await),
+        (true.into(), false.into())
+    );
+    let profile = site.ask("GET", "profile", &ada, json!({})).await.json();
+    assert_eq!(profile["cheats"]["name"], "Mine");
+
+    // What is wrong leaves the one that was there.
+    let mut large = mine.clone();
+    large.resize(64 * 1024 * 1024 + 1, 0);
+    for (file, error) in [
+        (&large[..], (413, "cheats_large")),
+        (&database("Empty", &[]), (400, "cheats")),
+        (b"nonsense", (400, "cheats")),
+        (b"", (400, "cheats")),
+    ] {
+        let refused = site.send_database(&ada, file).await.error();
+        assert_eq!(refused, (error.0, error.1.to_owned()));
+    }
+    assert_eq!(site.send_database("", &mine).await.error().0, 401);
+    assert_eq!(site.cheats(&token, GAME).await.1, b"mine");
+    large.pop();
+    assert_eq!(
+        site.send_database(&ada, &large).await.status,
+        200,
+        "the most"
+    );
+
+    for _ in 0..2 {
+        let removed = site.ask("DELETE", "cheats", &ada, json!({})).await;
+        assert_eq!(removed.status, 200);
+    }
+    assert_eq!(site.cheats(&token, GAME).await, (200, b"online".into()));
+}
+
+#[tokio::test]
+async fn says_when_there_is_no_database() {
+    // One that is off, one that cannot be reached, and one that is something else.
+    let (other, _) = file_site(b"<html>".to_vec()).await;
+    for address in [None, Some("http://127.0.0.1:9/".to_owned()), Some(other)] {
+        let is_off = address.is_none();
+        let site = Site::with(|c| c.cheats = address);
+        let ada = site.sign_up("ada").await;
+        let token = site.add_device(&ada).await;
+        assert_eq!(site.cheats(&token, GAME).await, (503, Vec::new()));
+        let profile = site.ask("GET", "profile", &ada, json!({})).await.json();
+        assert_eq!(profile["cheats"].is_null(), is_off);
+    }
 }

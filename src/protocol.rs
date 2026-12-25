@@ -29,7 +29,7 @@ pub struct Versions {
 pub const VERSIONS: Versions = Versions {
     server: "conchiglia-cloud",
     oldest: 1,
-    newest: 2,
+    newest: 3,
 };
 
 /// The same in every version, so that those that do not understand each other find out.
@@ -38,6 +38,7 @@ pub const VERSIONS_PATH: &str = "/protocol";
 pub const CHANGES_PATH: &str = "/v2/changes";
 pub const SAVES_PATH: &str = "/v2/saves";
 pub const NAMES_PATH: &str = "/v2/names";
+pub const CHEATS_PATH: &str = "/v3/cheats";
 /// `GET` lists the saves. `/KEY/REVISION` after it is one of them, or in a `PUT` the
 /// revision that the new one is based on.
 pub const OLD_PATH: &str = "/v1/saves";

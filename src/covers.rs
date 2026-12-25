@@ -2,15 +2,14 @@
 //! kept, so browsers only talk to this server.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use rustls::crypto::ring;
 use ureq::Agent;
-use ureq::tls::TlsConfig;
+
+use crate::online;
 
 pub const SITE: &str = "https://art.gametdb.com";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,14 +31,11 @@ pub struct Covers {
 impl Covers {
     /// Without a `site` there are none.
     pub fn new(data: &Path, site: Option<String>) -> Self {
-        let config = Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .tls_config(tls());
         Self {
             // The other folders are the users, whose names have no dots.
             folder: data.join(".covers"),
             site,
-            agent: config.build().into(),
+            agent: online::agent(TIMEOUT),
             failed: Mutex::default(),
         }
     }
@@ -50,10 +46,8 @@ impl Covers {
 
     /// What is already known about a cover: the picture, or that there is none.
     pub fn kept(&self, code: &str) -> Result<Option<Option<Vec<u8>>>> {
-        match fs::read(self.file(code)) {
-            Ok(picture) => return Ok(Some(Some(picture))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("cannot read a cover"),
+        if let Some(picture) = online::read(&self.file(code))? {
+            return Ok(Some(Some(picture)));
         }
         let noted = fs::metadata(self.note(code)).and_then(|m| m.modified());
         let is_recent = noted.is_ok_and(|t| t.elapsed().is_ok_and(|age| age < RETRY_MISSING));
@@ -78,13 +72,8 @@ impl Covers {
         let found = found.context("cannot download the covers")?;
         fs::create_dir_all(&self.folder)?;
         match &found {
-            Some(picture) => {
-                // Nobody must find half of it.
-                let part = self.folder.join(format!("{code}.part"));
-                fs::write(&part, picture)?;
-                fs::rename(&part, self.file(code))?;
-            }
-            None => fs::write(self.note(code), "")?,
+            Some(picture) => online::keep(&self.file(code), picture)?,
+            None => online::keep(&self.note(code), b"")?,
         }
         Ok(found)
     }
@@ -115,16 +104,6 @@ impl Covers {
     fn note(&self, code: &str) -> PathBuf {
         self.folder.join(format!("{code}.missing"))
     }
-}
-
-#[expect(
-    deprecated,
-    reason = "it has no post-quantum algorithms, which pictures that anybody can see do not need"
-)]
-fn tls() -> TlsConfig {
-    let provider = Arc::new(ring::default_provider());
-    let config = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
-    config.build()
 }
 
 /// The code of a game, by the key of one of its saves. Only the games that were sold have

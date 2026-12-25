@@ -1,6 +1,6 @@
 # Protocol
 
-How devices share saves with a Conchiglia Cloud server, version 2. This is the
+How devices share saves with a Conchiglia Cloud server, version 3. This is the
 reference for both halves:
 
 - the server, in [`src/protocol.rs`](src/protocol.rs), [`src/patch.rs`](src/patch.rs) and
@@ -11,7 +11,8 @@ reference for both halves:
 
 It is made to send as little as possible: a device only hears about what has changed
 since the last time, and only the bytes of a save that are different travel. Devices
-that only know [version 1](#version-1) are still served.
+that only know [version 1](#version-1) are still served. Version 3 only adds
+[cheats](#cheats) to version 2.
 
 The `/api` paths belong to the web page. They are not part of the protocol, and may
 change at any time.
@@ -22,14 +23,14 @@ change at any time.
 needs no headers, the answer is not signed, and it will be like this in every version:
 
 ```json
-{ "server": "conchiglia-cloud", "oldest": 1, "newest": 2 }
+{ "server": "conchiglia-cloud", "oldest": 1, "newest": 3 }
 ```
 
 Clients do not ask it every time. They do when the server answers 404 without a signature,
 which means that it does not have the path. Then they tell the user what to update:
 
-- the app, if its version is older than `oldest`;
-- the server, if its version is newer than `newest`, or if there is no `/protocol` but the
+- the app, if the version in the path is older than `oldest`;
+- the server, if that version is newer than `newest`, or if there is no `/protocol` but the
   server signs its answer to `GET /v1/saves`;
 - nothing, if it is not a Conchiglia Cloud server at all: the address is wrong.
 
@@ -56,6 +57,7 @@ conchiglia:http://192.0.2.10:8766#ada:abcd-efgh-ijkm-npqr-stuv
 | `PUT /v2/saves/KEY/BASE` | Uploads a save that replaces the revision `BASE`, or 0 if the server has none |
 | `DELETE /v2/saves/KEY/BASE` | Deletes a save on every device, if `BASE` still is its last revision |
 | `PUT /v2/names/KEY` | Gives a save the name in the body |
+| `GET /v3/cheats/GAME` | Downloads the cheats of a game |
 
 Each request has these headers:
 
@@ -227,6 +229,23 @@ without those that control the text. The answer has only `before` and `mark`.
 
 Names do not make a new revision. The last one to arrive wins.
 
+## Cheats
+
+The server has a database of cheats in the format `usrcheat.dat`, and only sends the part
+about one game. `GAME` is made of:
+
+- the four characters of the game code, among `A-Z` and `0-9`;
+- a hyphen;
+- a checksum of the first 512 bytes of the ROM, as eight hexadecimal digits in upper case.
+  It is a CRC-32 without the inversion at the end: that of `123456789` is `340BC6D9`.
+
+The body is the section of that game as it is in the database, compressed with zlib. It has
+at most 1 MiB before compression. The database comes from the internet or from a user, so
+nothing in it can be taken for granted.
+
+A section says nothing about its version. Clients keep it, and ask again when the user wants
+a newer one.
+
 ## Statuses
 
 | | Body | |
@@ -234,10 +253,11 @@ Names do not make a new revision. The last one to arrive wins.
 | 200 | see above | |
 | 400 | | The upload is damaged or empty, or does not match its hash |
 | 401 | | Unknown user, or wrong signature. **Not signed** |
-| 404 | | No such save or revision, or the key is not valid |
+| 404 | | No such save or revision, no cheats for that game, or the key is not valid |
 | 409 | the last revision, or `null` | `BASE` is not the last revision: compare again |
 | 410 | | The server does not have the revision in `from`: send the whole save |
 | 500 | | The server failed. Not always signed |
+| 503 | | The server has no database of cheats, or cannot download it now |
 | 507 | | Too many games to add another. Those already there go on |
 
 The server may also answer 404, 405, 408 or 413 before it reads the signature, and a
@@ -271,7 +291,7 @@ Its requests are signed in the same way. It always lists every save, and sends t
 A save is described with three fields more, `title`, `device` and `size`. Deleted saves are
 left out, and `BASE` is 0 for them.
 
-A server that is older than version 2 does not have these paths, nor `/protocol`.
+A server that is older than version 2 has neither the paths of the others nor `/protocol`.
 
 ## What is not protected
 
@@ -302,7 +322,7 @@ long.
 
 - **New optional fields** in JSON are fine: both sides ignore those they do not know.
 - **Anything else** that an older server or client would not understand needs a new
-  version in the path, `/v3`, beside the old ones. `/protocol` has to tell which ones there
+  version in the path, `/v4`, beside the old ones. `/protocol` has to tell which ones there
   are.
 
 Change this file first, then the two halves and their tests.

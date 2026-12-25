@@ -25,14 +25,16 @@ use tokio::sync::Semaphore;
 use crate::accounts::{
     Account, Accounts, MAX_DEVICES, SESSION_SECONDS, is_valid_name, is_valid_password,
 };
+use crate::cheats::{Cheats, MAX_DATABASE, Refusal};
 use crate::covers::{self, Covers};
 use crate::now;
 use crate::protocol::{
-    CHANGES_PATH, MAX_BODY, NAMES_PATH, NONCE_HEADER, OLD_PATH, SAVES_PATH, SIGNATURE_HEADER,
-    USER_HEADER, VERSIONS, VERSIONS_PATH, connection_code, decompress, is_valid_key,
+    CHANGES_PATH, CHEATS_PATH, MAX_BODY, NAMES_PATH, NONCE_HEADER, OLD_PATH, SAVES_PATH,
+    SIGNATURE_HEADER, USER_HEADER, VERSIONS, VERSIONS_PATH, connection_code, decompress,
+    is_valid_key,
 };
 use crate::store::{Limits, Save, Stores};
-use crate::sync::{self, Call};
+use crate::sync::{self, Call, Kept};
 
 /// Enough for a large save over a slow connection.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -42,6 +44,8 @@ const SYNCS_AT_ONCE: usize = 32;
 const PASSWORDS_AT_ONCE: usize = 2;
 /// Not to weigh on a site that is not ours.
 const DOWNLOADS_AT_ONCE: usize = 4;
+/// Each takes [`MAX_DATABASE`] of memory.
+const DATABASES_AT_ONCE: usize = 1;
 const MAX_FAILURES: u32 = 10;
 const FORGET_FAILURES: Duration = Duration::from_secs(600);
 const MAX_DEVICE_NAME: usize = 40;
@@ -61,6 +65,9 @@ pub struct Config {
     pub console_url: Option<String>,
     /// Where the covers come from: [`covers::SITE`], or `None` to do without.
     pub covers: Option<String>,
+    /// Where the cheats come from: [`crate::cheats::SITE`], or `None` for only those that
+    /// users send.
+    pub cheats: Option<String>,
 }
 
 struct Shared {
@@ -68,9 +75,11 @@ struct Shared {
     accounts: Accounts,
     stores: Stores,
     covers: Covers,
+    cheats: Cheats,
     syncs: Semaphore,
     passwords: Semaphore,
     downloads: Semaphore,
+    databases: Semaphore,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
 }
 
@@ -102,10 +111,12 @@ pub fn router(config: Config) -> Router {
         accounts: Accounts::new(config.data.clone()),
         stores: Stores::new(config.data.clone()),
         covers: Covers::new(&config.data, config.covers.clone()),
+        cheats: Cheats::new(&config.data, config.cheats.clone()),
         config,
         syncs: Semaphore::new(SYNCS_AT_ONCE),
         passwords: Semaphore::new(PASSWORDS_AT_ONCE),
         downloads: Semaphore::new(DOWNLOADS_AT_ONCE),
+        databases: Semaphore::new(DATABASES_AT_ONCE),
         failures: Mutex::default(),
     });
     let api = Router::new()
@@ -118,6 +129,7 @@ pub fn router(config: Config) -> Router {
         .route("/devices", post(add_device))
         .route("/devices/{id}", delete(remove_device))
         .route("/covers/{code}", get(cover))
+        .route("/cheats", put(add_cheats).delete(remove_cheats))
         .route("/saves/{key}", delete(delete_save).put(rename_save))
         .route("/saves/{key}/{revision}", get(download).post(restore))
         .layer(middleware::from_fn(only_from_our_page));
@@ -166,6 +178,7 @@ fn devices() -> Router<App> {
             &format!("{SAVES_PATH}/{{key}}/{{revision}}/{{from}}"),
             get(device),
         )
+        .route(&format!("{CHEATS_PATH}/{{game}}"), get(device))
         .route(OLD_PATH, get(device))
         .route(
             &format!("{OLD_PATH}/{{key}}/{{revision}}"),
@@ -381,6 +394,8 @@ async fn profile(State(app): State<App>, headers: HeaderMap) -> Answer {
             "games": games,
             "max_games": app.config.limits.games,
             "covers": app.covers.is_on(),
+            "cheats": app.cheats.about(&user)?,
+            "max_cheats": MAX_DATABASE,
             "address": address,
             "console": console,
         })))
@@ -686,6 +701,32 @@ async fn cover(
     Ok((headers, cover.ok_or(NOT_FOUND)?))
 }
 
+/// Takes a database of cheats for the devices of the user, compressed with zlib.
+async fn add_cheats(State(app): State<App>, request: Request) -> Answer {
+    const TOO_LARGE: Problem = Problem(StatusCode::PAYLOAD_TOO_LARGE, "cheats_large");
+    let (head, body) = request.into_parts();
+    let user = work(&app, move |app| Ok(app.signed_in(&head.headers)?.0)).await?;
+    let _permit = app.databases.acquire().await.expect("never closed");
+    let body = tokio::time::timeout(TIMEOUT, to_bytes(body, MAX_BODY)).await;
+    let body = body.map_err(|_| Problem(StatusCode::REQUEST_TIMEOUT, "failed"))?;
+    let body = body.map_err(|_| TOO_LARGE)?;
+    work(&app, move |app| match app.cheats.put(&user, &body)? {
+        Ok(()) => Ok(Json(json!({}))),
+        Err(Refusal::TooLarge) => Err(TOO_LARGE),
+        Err(Refusal::NotOne) => Err(Problem(StatusCode::BAD_REQUEST, "cheats")),
+    })
+    .await
+}
+
+async fn remove_cheats(State(app): State<App>, headers: HeaderMap) -> Answer {
+    work(&app, move |app| {
+        let (user, _) = app.signed_in(&headers)?;
+        app.cheats.remove(&user)?;
+        Ok(Json(json!({})))
+    })
+    .await
+}
+
 /// A request of a device.
 async fn device(State(app): State<App>, request: Request) -> Response<Body> {
     let answer = async {
@@ -707,8 +748,12 @@ async fn device(State(app): State<App>, request: Request) -> Response<Body> {
                 signature: text(SIGNATURE_HEADER),
                 body: &body,
             };
-            let limits = app.config.limits;
-            Ok(sync::respond(&app.accounts, &app.stores, limits, &call))
+            let kept = Kept {
+                accounts: &app.accounts,
+                stores: &app.stores,
+                cheats: &app.cheats,
+            };
+            Ok(sync::respond(&kept, app.config.limits, &call))
         });
         let reply = match reply.await {
             Ok(reply) => reply,

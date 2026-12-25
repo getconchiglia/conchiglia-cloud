@@ -17,6 +17,8 @@ It runs on any machine that stays on, such as a home server, for one or more use
 - **Web page**: each user can add devices, search the games by title, and download, rename,
   restore or delete saves.
 - **Covers**: downloaded from an online database and kept on the server.
+- **Cheats**: a console gets those of the game it needs, a few KB, from an online database or
+  from one that the user uploads.
 - **One token for each device**: it is never sent over the network, and can be revoked
   without touching the other devices.
 - **Compatibility check**: devices tell the user when the server or the app is too old for
@@ -101,7 +103,8 @@ The variables go in `.env`, or in the environment of the container manager in us
 | `CONCHIGLIA_CLOUD_PORT` | `8766` | Port on the machine |
 | `CONCHIGLIA_CLOUD_GAMES` | `200` | Saves for each user, counting every slot of a game. Beyond it new ones are refused, and the others go on |
 | `CONCHIGLIA_CLOUD_REVISIONS` | `3` | Versions kept of each save, including the current one |
-| `CONCHIGLIA_CLOUD_COVERS` | `true` | Shows the covers of the games on the web page. With `false`, the server never connects to the internet: see [Covers](docs/ADMINISTRATION.md#covers) |
+| `CONCHIGLIA_CLOUD_COVERS` | `true` | Shows the covers of the games on the web page. See [Covers](docs/ADMINISTRATION.md#covers) |
+| `CONCHIGLIA_CLOUD_CHEATS` | `true` | Gives devices cheats from an online database. With `false`, only from those that users upload: see [Cheats](docs/ADMINISTRATION.md#cheats) |
 | `CONCHIGLIA_CLOUD_URL` | address of the page | Address given to computers |
 | `CONCHIGLIA_CLOUD_CONSOLE_URL` | address of the page | Address given to consoles. It has to begin with `http://` |
 | `CONCHIGLIA_CLOUD_NETWORK` | none | Docker network of a reverse proxy. Only used [with `compose.proxy.yaml`](docs/ADMINISTRATION.md#access-from-outside) |
@@ -138,7 +141,7 @@ cargo test
 
 | Path | Content |
 | --- | --- |
-| `src` | The server: accounts, storage, sync protocol, web API and covers |
+| `src` | The server: accounts, storage, sync protocol, web API, covers and cheats |
 | `web` | The web page, without any build step. It becomes part of the program, so restart the server after a change |
 | `tests` | Tests of the whole server through its web API |
 | [`PROTOCOL.md`](PROTOCOL.md) | Reference of the sync protocol, for this server and its clients |

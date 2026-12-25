@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use clap::{ArgAction, Parser, Subcommand};
 use conchiglia_cloud::accounts::{Accounts, random_code};
-use conchiglia_cloud::covers;
 use conchiglia_cloud::store::Limits;
 use conchiglia_cloud::web::{self, Config};
+use conchiglia_cloud::{cheats, covers};
 
 const PORT: u16 = 8766;
 
@@ -47,6 +47,9 @@ enum Command {
         /// Show the covers of the games on the web page, downloaded from an online database
         #[arg(long, env = "CONCHIGLIA_CLOUD_COVERS", default_value_t = true, action = ArgAction::Set)]
         covers: bool,
+        /// Give devices the cheats of their games, downloaded from an online database
+        #[arg(long, env = "CONCHIGLIA_CLOUD_CHEATS", default_value_t = true, action = ArgAction::Set)]
+        cheats: bool,
     },
     /// Add a user and print the password. Takes over the saves of a folder without a user
     Add { user: String },
@@ -86,6 +89,7 @@ fn main() -> Result<()> {
             url,
             console_url,
             covers,
+            cheats,
         } => {
             let config = Config {
                 data,
@@ -94,6 +98,7 @@ fn main() -> Result<()> {
                 url: filled(url),
                 console_url: filled(console_url),
                 covers: covers.then(|| covers::SITE.to_owned()),
+                cheats: cheats.then(|| cheats::SITE.to_owned()),
             };
             for url in config.url.iter().chain(&config.console_url) {
                 let known = url.starts_with("http://") || url.starts_with("https://");
