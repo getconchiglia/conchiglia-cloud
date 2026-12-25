@@ -441,12 +441,13 @@ async fn tells_each_device_an_address_it_can_use() {
         addresses(&site, "10.0.0.2:8766", "").await,
         (lan.clone(), lan.clone())
     );
-    let (computer, console) = addresses(&site, "me.example", "https").await;
+    let site_url = json!("https://me.example");
     assert_eq!(
-        (computer, console),
-        (json!("https://me.example"), Value::Null)
+        addresses(&site, "me.example", "https").await,
+        (site_url.clone(), site_url)
     );
     assert!(addresses(&site, "localhost:8766", "").await.1.is_null());
+    assert!(addresses(&site, "localhost", "https").await.1.is_null());
     assert!(addresses(&site, "evil/#", "").await.0.is_null());
 
     let site = Site::with(|c| c.console_url = Some("http://10.0.0.2:8766/".into()));

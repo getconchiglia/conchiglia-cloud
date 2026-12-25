@@ -41,7 +41,7 @@ enum Command {
         /// Address for computers, if it is not that of the web page
         #[arg(long, env = "CONCHIGLIA_CLOUD_URL")]
         url: Option<String>,
-        /// Address for consoles. It has to begin with http://
+        /// Address for consoles, if it is not that for computers
         #[arg(long, env = "CONCHIGLIA_CLOUD_CONSOLE_URL")]
         console_url: Option<String>,
         /// Show the covers of the games on the web page, downloaded from an online database
@@ -104,11 +104,6 @@ fn main() -> Result<()> {
                 let known = url.starts_with("http://") || url.starts_with("https://");
                 ensure!(known, "{url} has to begin with http:// or https://");
             }
-            let console = config.console_url.as_deref();
-            ensure!(
-                !console.is_some_and(|u| u.starts_with("https://")),
-                "consoles cannot use https://"
-            );
             std::fs::create_dir_all(&config.data)?;
             if config.invite.is_none() {
                 println!("nobody can sign up, since CONCHIGLIA_CLOUD_INVITE is not set");

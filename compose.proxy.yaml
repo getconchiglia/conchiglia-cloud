@@ -3,7 +3,7 @@
 services:
   conchiglia-cloud:
     networks:
-      # Keeps the port on the machine, which consoles need.
+      # Keeps the port on the machine, for devices that do not go through the proxy.
       - default
       - proxy
 

@@ -102,9 +102,10 @@ database have cheats.
 - accept request bodies of at least 17 MB;
 - forward the paths as they are.
 
-A 3DS cannot use HTTPS. Set `CONCHIGLIA_CLOUD_CONSOLE_URL` to an address that consoles
-reach without the proxy, such as `http://SERVER-ADDRESS:8766`. The QR codes then contain
-that one.
+Consoles use HTTPS too. They need TLS 1.2 or 1.3, a certificate from a public authority such
+as Let's Encrypt, and the right date. With a certificate of your own instead, set
+`CONCHIGLIA_CLOUD_CONSOLE_URL` to an address that consoles reach without the proxy, such as
+`http://SERVER-ADDRESS:8766`. The QR codes then contain that one.
 
 If the proxy runs in a container with a Docker network of its own, the server can join that
 network, which has to exist already. Add its name to `.env`, along with the file that uses
@@ -116,7 +117,8 @@ COMPOSE_FILE=compose.yaml:compose.proxy.yaml
 ```
 
 Then run `docker compose up --detach`. The proxy reaches the server at
-`http://conchiglia-cloud:8766`, and the port on the machine stays open for consoles.
+`http://conchiglia-cloud:8766`, and the port on the machine stays open for devices that do
+not go through the proxy.
 
 ## Container managers
 
@@ -143,7 +145,9 @@ messages.
 | Problem | What to do |
 | --- | --- |
 | The page opens on the server, but not from other devices | Allow TCP port 8766 in the firewall, and check that they are on the same network. Guest networks are often kept apart |
-| The page says that a console cannot reach its address | The page was opened as `localhost` or with HTTPS. Open it as `http://SERVER-ADDRESS:8766`, or set `CONCHIGLIA_CLOUD_CONSOLE_URL` |
+| The page says that a console cannot reach its address | The page was opened as `localhost`. Open it as `http://SERVER-ADDRESS:8766`, or set `CONCHIGLIA_CLOUD_CONSOLE_URL` |
+| A console says that the certificate cannot be trusted | It does not come from a public authority, or belongs to another address. Correct it, or set `CONCHIGLIA_CLOUD_CONSOLE_URL` to an address with `http://` |
+| A console says that the certificate is not valid today | Correct the date of the console. If it is right, the certificate has expired: renew it |
 | Nobody can sign up | `CONCHIGLIA_CLOUD_INVITE` is empty. Set it, then run `docker compose up --detach` |
 | Devices stopped working after the address changed | Give the machine a fixed address, then add the devices again or correct the server in their settings |
 | The port is already in use | Set `CONCHIGLIA_CLOUD_PORT` to another one, then run `docker compose up --detach` |

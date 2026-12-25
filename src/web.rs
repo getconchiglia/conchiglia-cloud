@@ -61,7 +61,7 @@ pub struct Config {
     pub invite: Option<String>,
     /// The address for computers, if it is not that of the page.
     pub url: Option<String>,
-    /// The address for consoles, which cannot use HTTPS.
+    /// The address for consoles, if it is not that for computers.
     pub console_url: Option<String>,
     /// Where the covers come from: [`covers::SITE`], or `None` to do without.
     pub covers: Option<String>,
@@ -293,7 +293,7 @@ impl Shared {
             .or_else(|| own_url(headers));
         let console = self.config.console_url.as_ref().map(clean).or_else(|| {
             let url = url.as_ref()?;
-            let host = url.strip_prefix("http://")?;
+            let (_, host) = url.split_once("://")?;
             // That would be the console itself.
             let local = ["localhost", "127.", "[::1]"];
             (!local.iter().any(|l| host.starts_with(l))).then(|| url.clone())
