@@ -17,6 +17,8 @@ that only know [version 1](#version-1) are still served. Version 3 only adds
 The `/api` paths belong to the web page. They are not part of the protocol, and may
 change at any time.
 
+What is marked as a **draft** is not in any client yet, and may still change.
+
 ## Versions
 
 `GET /protocol` tells the oldest and the newest version that the server understands. It
@@ -75,13 +77,35 @@ Each request has these headers:
 - `GAME` has 1 to 64 characters among `A-Z`, `a-z`, `0-9`, `-`, `_` and `.`, and does not
   begin with a dot.
 
-The server accepts any key like that. Clients have to agree on what goes in it. For
-DS games, `GAME` is:
+The server accepts any key like that. Clients have to agree on what goes in it, or the
+same game has a save on each device and they never meet.
+
+For **DS** games, `CONSOLE` is `nds` and `GAME` is:
 
 - the game code, or the internal name if there is no code;
 - a hyphen;
 - the header checksum stored at `0x15E` in the ROM, as four hexadecimal digits in
   upper case.
+
+For **GBA** games, `CONSOLE` is `gba` and `GAME` is, as in `gba:ABCE-F9801D43`:
+
+- the game code, which is at `0xAC` in the ROM, and a hyphen. Both are left out unless all
+  four characters of the code are among `A-Z` and `0-9`;
+- the CRC-32 of the ROM, the one that zlib uses, as eight hexadecimal digits in upper case.
+  All the bytes at the end of the ROM that are `0x00` or `0xFF` are left out first, since
+  some copies are cut there.
+
+The header is not enough for these. Its checksum only has 8 bits, and a modified game often
+has the header of the original, so one would replace the save of the other. The price is
+that the whole ROM has to be read, up to 32 MiB: clients should do it once, when the game is
+first shared, and remember the result. A new version of a modified game has another key, and
+starts without a save.
+
+The size of the pieces matters where the storage is slow. On a 3DS, 32 MiB take about 5
+seconds in pieces of 512 KiB, 24 in pieces of 4 KiB and 80 in pieces of 1 KiB. Pieces larger
+than 512 KiB are not faster.
+
+No client has GBA games yet, but this rule is settled.
 
 A game may have several save slots, from 0 to 9. The first one has the key above. The
 others add a dot and their number, as in `nds:AMCE-1A2B.3`.
@@ -133,6 +157,46 @@ know:
 - `modified` is in Unix seconds, by the clock of the server.
 - `hash` is empty if that revision is a [deletion](#deletion).
 - `name` is what the user calls it. It is left out if there is none.
+
+### Content
+
+A save is what the save memory of the cartridge holds, from its first byte to the last, and
+nothing else. Some programs add something of their own to the file, or change the order of
+the bytes. A client removes that before it hashes, compares or sends the save, and puts it
+back when it writes the file. Save states are not saves.
+
+There may be fewer or more `0xFF` at the end than in the cartridge, so the length of a save
+does not tell the kind of memory. A client that writes one makes it as long as the program
+that uses it needs, by adding `0xFF` or removing those at the end, but nothing else.
+
+A client leaves out the files that it cannot convert. Otherwise the others would receive a
+save that their programs do not understand.
+
+**DS.** The `.sav` files of most programs are like this already.
+
+- A `.dsv` file has 122 bytes more, which end with `|-DESMUME SAVE-|`. The present clients
+  leave these files out.
+- Homebrew and downloadable games are not shared.
+
+**GBA** (draft). The memory has one of these sizes:
+
+| Memory | Bytes |
+| --- | --- |
+| EEPROM | 512 or 8192 |
+| SRAM | 32768 |
+| Flash | 65536 or 131072 |
+
+- **Clock.** For games with a clock, some emulators write 16 bytes with the time after the
+  memory. If a file is 16 bytes longer than one of these sizes, those are not part of the
+  save: they change even when there is no progress. A client that replaces such a file keeps
+  the 16 bytes it had.
+- **Order of an EEPROM.** Games send it 8 bytes at a time. In a save they are in the order in
+  which they are sent, the highest bit first, as in the files of most emulators. Programs
+  that use the GBA hardware of the 3DS may write each group of 8 back to front, `08 07 … 01`
+  for `01 02 … 08`. Then the client has to turn around every group, after it has filled the
+  save with `0xFF` up to the size of the memory. The file does not tell its order: the client
+  has to know which program it is for.
+- Files with any other size are left out.
 
 ### Changes
 
@@ -314,6 +378,15 @@ With the token `abcd-efgh`, the nonce `n` and the body `body`:
 | Patch from `abc` to `aXY FF FF FF` | `06 01 02 58 59` |
 
 The tests of both halves check them.
+
+For GBA games, which no test checks yet:
+
+| | |
+| --- | --- |
+| Key of a GBA ROM of 256 bytes: `ABCE` at `0xAC`, `96` at `0xB2`, `FF` from `0xC0` on, and otherwise `00` | `gba:ABCE-F9801D43` |
+| Key of the same ROM with `00` instead of `ABCE` | `gba:EAF5427F` |
+| Hash of `save`, `FF` up to 32768 bytes, and 16 bytes of a clock | that of `save` above |
+| Hash of an EEPROM file of 512 bytes, back to front: `FF FF FF FF 65 76 61 73`, then `FF` | that of `save` above |
 
 ## Changing it
 
