@@ -1,0 +1,42 @@
+# A tag such as v1.0.0 gives its number to the image of that commit, which the CI has already
+# published, and prepares a release as a draft to check and publish by hand.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version
+        run: |
+          version=$(cargo pkgid | sed 's/.*[#@]//')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || {
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has $version"
+            exit 1
+          }
+      - name: Give the image its version
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          docker buildx imagetools create \
+            --tag "$IMAGE:${GITHUB_REF_NAME#v}" "$IMAGE:$GITHUB_SHA"
+          docker buildx imagetools inspect "$IMAGE:${GITHUB_REF_NAME#v}"
+      - name: Prepare the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
+            --title "Conchiglia Cloud ${GITHUB_REF_NAME#v}"
